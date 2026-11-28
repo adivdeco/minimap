@@ -1,12 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useId } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { activateSubscriptionOffline, grantGracePeriod, deleteSubscription } from '../api/entry';
+import { activateSubscriptionOffline, updateSubscriptionAccess, grantGracePeriod, deleteSubscription } from '../api/entry';
 import { getLibraryPlans } from '../api/plan';
 import axiosClient from '../api/axiosClient';
 import { toast } from 'react-toastify';
 import {
     Plus, Search, Calendar, DollarSign, Mail, Phone, Clock, User, X,
-    Gift, Trash2, Download, AlertCircle, Sun, Sunset, Moon, Timer
+    Gift, Trash2, Download, AlertCircle, Timer, Edit2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { formatTime12h, formatTimeRange12h } from '../lib/utils';
@@ -18,7 +18,7 @@ const SHIFT_PRESETS = [
     { label: 'Evening  (4:00 PM – 9:00 PM)',  code: 'EVE', name: 'Evening Shift',   startTime: '16:00', endTime: '21:00', earlyEntryGraceMinutes: 10, allowLateEntry: true },
     { label: 'Night    (9:00 PM – 6:00 AM)',  code: 'NGT', name: 'Night Shift',     startTime: '21:00', endTime: '06:00', earlyEntryGraceMinutes: 15, allowLateEntry: true },
     { label: 'Full Day (6:00 AM – 10:00 PM)', code: 'FUL', name: 'Full Day',       startTime: '06:00', endTime: '22:00', earlyEntryGraceMinutes: 15, allowLateEntry: true },
-    { label: 'Custom…', code: '', name: '', startTime: '', endTime: '', earlyEntryGraceMinutes: 10, allowLateEntry: false }
+    { label: 'Custom…', code: 'CUSTOM', name: '', startTime: '', endTime: '', earlyEntryGraceMinutes: 10, allowLateEntry: false }
 ];
 
 const EMPTY_SHIFT = { code: '', name: '', startTime: '', endTime: '', earlyEntryGraceMinutes: 10, allowLateEntry: false };
@@ -32,6 +32,299 @@ const EMPTY_FORM = {
     accessMode: 'DAILY_QUOTA',
     dailyQuotaMinutes: '',
     shift: { ...EMPTY_SHIFT }
+};
+
+const formatQuotaMinutes = (minutes) => {
+    const mins = Number(minutes);
+    if (!Number.isFinite(mins) || mins <= 0) return '';
+    const hrs = Math.floor(mins / 60);
+    const rem = mins % 60;
+    if (hrs === 0) return `${rem}m`;
+    if (rem === 0) return `${hrs}h`;
+    return `${hrs}h ${rem}m`;
+};
+
+const validateAccessConfig = (formState) => {
+    if (formState.accessMode === 'FIXED_SHIFT') {
+        const { code, name, startTime, endTime, earlyEntryGraceMinutes } = formState.shift;
+        if (!code?.trim() || !name?.trim() || !startTime || !endTime) {
+            toast.error("Fixed Shift requires code, name, start time, and end time.");
+            return false;
+        }
+        const timeRe = /^([01]\d|2[0-3]):([0-5]\d)$/;
+        if (!timeRe.test(startTime) || !timeRe.test(endTime)) {
+            toast.error("Shift times must be in HH:mm (24-hour) format.");
+            return false;
+        }
+        if (earlyEntryGraceMinutes !== '' && Number(earlyEntryGraceMinutes) < 0) {
+            toast.error("Early entry grace minutes cannot be negative.");
+            return false;
+        }
+    } else if (formState.dailyQuotaMinutes !== '' && formState.dailyQuotaMinutes !== null && Number(formState.dailyQuotaMinutes) <= 0) {
+        toast.error("Daily quota must be greater than 0 minutes.");
+        return false;
+    }
+    return true;
+};
+
+const buildAccessPayload = (formState) => {
+    const shiftPayload = formState.accessMode === 'FIXED_SHIFT'
+        ? {
+            code:                   formState.shift.code.trim().toUpperCase(),
+            name:                   formState.shift.name.trim(),
+            startTime:              formState.shift.startTime,
+            endTime:                formState.shift.endTime,
+            earlyEntryGraceMinutes: formState.shift.earlyEntryGraceMinutes !== '' && formState.shift.earlyEntryGraceMinutes !== undefined
+                ? Number(formState.shift.earlyEntryGraceMinutes)
+                : 10,
+            allowLateEntry:         !!formState.shift.allowLateEntry
+        }
+        : null;
+
+    const dailyQuota = formState.accessMode === 'DAILY_QUOTA' && formState.dailyQuotaMinutes
+        ? Number(formState.dailyQuotaMinutes)
+        : null;
+
+    return {
+        accessMode: formState.accessMode,
+        shift: shiftPayload,
+        dailyQuotaMinutes: dailyQuota
+    };
+};
+
+// ── Shared Access Mode & Timing Fields ─────────────────────────────────────────
+const AccessModeFields = ({
+    formState,
+    onAccessModeChange,
+    onFieldChange,
+    onShiftChange,
+    onPresetSelect,
+    quotaHint = "Leave blank to use plan's hoursPerDay setting."
+}) => {
+    const uid = useId();
+    const quotaId = `${uid}-quota`;
+    const quotaHintId = `${uid}-quota-hint`;
+    const presetId = `${uid}-preset`;
+    const codeId = `${uid}-code`;
+    const nameId = `${uid}-name`;
+    const startId = `${uid}-start`;
+    const endId = `${uid}-end`;
+    const graceId = `${uid}-grace`;
+    const lateId = `${uid}-late`;
+
+    const matchedPreset = SHIFT_PRESETS.find(
+        p => p.code !== 'CUSTOM' &&
+            p.code === formState.shift.code?.toUpperCase() &&
+            p.startTime === formState.shift.startTime &&
+            p.endTime === formState.shift.endTime
+    );
+    const hasAnyShiftInput = !!(formState.shift.code || formState.shift.name || formState.shift.startTime || formState.shift.endTime);
+    const presetValue = matchedPreset ? matchedPreset.code : (hasAnyShiftInput ? 'CUSTOM' : '');
+
+    return (
+        <>
+            {/* Access Mode */}
+            <fieldset>
+                <legend className="block text-xs font-bold text-gray-600 dark:text-gray-400 uppercase tracking-wider mb-2">
+                    Access Mode *
+                </legend>
+                <div className="grid grid-cols-2 gap-3">
+                    {[
+                        { value: 'DAILY_QUOTA', label: 'Daily Quota', desc: 'Time budget per day', icon: <Timer size={16} aria-hidden="true" /> },
+                        { value: 'FIXED_SHIFT', label: 'Fixed Shift', desc: 'Specific time window', icon: <Clock size={16} aria-hidden="true" /> }
+                    ].map(opt => {
+                        const radioId = `${uid}-mode-${opt.value}`;
+                        const isSelected = formState.accessMode === opt.value;
+                        return (
+                            <label
+                                key={opt.value}
+                                htmlFor={radioId}
+                                className={`flex items-center gap-2 px-4 py-3 rounded-xl border-2 text-sm font-semibold transition-all text-left cursor-pointer focus-within:ring-2 focus-within:ring-blue-500 ${isSelected
+                                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                                    : 'border-gray-200 dark:border-white/10 text-gray-600 dark:text-gray-400 hover:border-gray-300 dark:hover:border-white/20'
+                                }`}
+                            >
+                                <input
+                                    id={radioId}
+                                    type="radio"
+                                    name={`${uid}-accessMode`}
+                                    value={opt.value}
+                                    checked={isSelected}
+                                    onChange={() => onAccessModeChange(opt.value)}
+                                    className="sr-only"
+                                />
+                                {opt.icon}
+                                <div>
+                                    <div>{opt.label}</div>
+                                    <div className="text-[10px] font-normal opacity-70">{opt.desc}</div>
+                                </div>
+                            </label>
+                        );
+                    })}
+                </div>
+            </fieldset>
+
+            {/* Daily Quota (shown for DAILY_QUOTA) */}
+            {formState.accessMode === 'DAILY_QUOTA' && (
+                <div>
+                    <label htmlFor={quotaId} className="block text-xs font-bold text-gray-600 dark:text-gray-400 uppercase tracking-wider mb-2">
+                        Daily Quota (minutes)
+                    </label>
+                    <div className="relative">
+                        <Timer className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} aria-hidden="true" />
+                        <input
+                            id={quotaId}
+                            type="number"
+                            name="dailyQuotaMinutes"
+                            value={formState.dailyQuotaMinutes}
+                            onChange={onFieldChange}
+                            placeholder="e.g. 300 (= 5 hours)"
+                            min="1"
+                            aria-describedby={quotaHintId}
+                            className="w-full pl-9 pr-4 py-3 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/50 text-sm text-gray-900 dark:text-white"
+                        />
+                    </div>
+                    <p id={quotaHintId} className="text-[11px] text-gray-400 mt-1">
+                        {quotaHint}
+                        {formState.dailyQuotaMinutes && Number(formState.dailyQuotaMinutes) > 0 && (
+                            <span className="ml-1 font-semibold text-blue-600 dark:text-blue-400">
+                                ({formatQuotaMinutes(formState.dailyQuotaMinutes)}/day)
+                            </span>
+                        )}
+                    </p>
+                </div>
+            )}
+
+            {/* Fixed Shift Configuration */}
+            {formState.accessMode === 'FIXED_SHIFT' && (
+                <div className="space-y-4 p-4 bg-indigo-50 dark:bg-indigo-500/10 rounded-2xl border border-indigo-100 dark:border-indigo-500/20">
+                    <div className="flex items-center gap-2 text-indigo-700 dark:text-indigo-300 font-bold text-sm">
+                        <Clock size={16} aria-hidden="true" /> Shift Configuration
+                    </div>
+
+                    {/* Preset Picker */}
+                    <div>
+                        <label htmlFor={presetId} className="block text-xs font-bold text-gray-600 dark:text-gray-400 uppercase tracking-wider mb-2">
+                            Quick Preset
+                        </label>
+                        <select
+                            id={presetId}
+                            value={presetValue}
+                            onChange={onPresetSelect}
+                            className="w-full px-3 py-2.5 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl text-sm text-gray-900 dark:text-white appearance-none"
+                        >
+                            <option value="">-- Choose a preset or fill manually --</option>
+                            {SHIFT_PRESETS.map(p => (
+                                <option key={p.code} value={p.code}>{p.label}</option>
+                            ))}
+                        </select>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                        <div>
+                            <label htmlFor={codeId} className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Shift Code *</label>
+                            <input
+                                id={codeId}
+                                type="text"
+                                name="code"
+                                value={formState.shift.code}
+                                onChange={onShiftChange}
+                                placeholder="EVE"
+                                maxLength={10}
+                                className="w-full px-3 py-2.5 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl text-sm uppercase text-gray-900 dark:text-white"
+                                required
+                            />
+                        </div>
+                        <div>
+                            <label htmlFor={nameId} className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Shift Name *</label>
+                            <input
+                                id={nameId}
+                                type="text"
+                                name="name"
+                                value={formState.shift.name}
+                                onChange={onShiftChange}
+                                placeholder="Evening Shift"
+                                className="w-full px-3 py-2.5 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl text-sm text-gray-900 dark:text-white"
+                                required
+                            />
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                        <div>
+                            <label htmlFor={startId} className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                                Start Time * {formState.shift.startTime && (
+                                    <span className="text-purple-600 dark:text-purple-400 font-bold ml-1">
+                                        ({formatTime12h(formState.shift.startTime)})
+                                    </span>
+                                )}
+                            </label>
+                            <input
+                                id={startId}
+                                type="time"
+                                name="startTime"
+                                value={formState.shift.startTime}
+                                onChange={onShiftChange}
+                                className="w-full px-3 py-2.5 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl text-sm text-gray-900 dark:text-white"
+                                required
+                            />
+                        </div>
+                        <div>
+                            <label htmlFor={endId} className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">
+                                End Time * {formState.shift.endTime && (
+                                    <span className="text-purple-600 dark:text-purple-400 font-bold ml-1">
+                                        ({formatTime12h(formState.shift.endTime)})
+                                    </span>
+                                )}
+                            </label>
+                            <input
+                                id={endId}
+                                type="time"
+                                name="endTime"
+                                value={formState.shift.endTime}
+                                onChange={onShiftChange}
+                                className="w-full px-3 py-2.5 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl text-sm text-gray-900 dark:text-white"
+                                required
+                            />
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                        <div>
+                            <label htmlFor={graceId} className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Early Entry Grace (min)</label>
+                            <input
+                                id={graceId}
+                                type="number"
+                                name="earlyEntryGraceMinutes"
+                                value={formState.shift.earlyEntryGraceMinutes}
+                                onChange={onShiftChange}
+                                min="0"
+                                className="w-full px-3 py-2.5 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl text-sm text-gray-900 dark:text-white"
+                            />
+                        </div>
+                        <div className="flex flex-col justify-end pb-1">
+                            <label htmlFor={lateId} className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                    id={lateId}
+                                    type="checkbox"
+                                    name="allowLateEntry"
+                                    checked={!!formState.shift.allowLateEntry}
+                                    onChange={onShiftChange}
+                                    className="w-4 h-4 rounded accent-indigo-600"
+                                />
+                                <span className="text-xs font-semibold text-gray-600 dark:text-gray-400">Allow Late Entry</span>
+                            </label>
+                            <p className="text-[10px] text-gray-400 mt-1">Student may enter after shift starts</p>
+                        </div>
+                    </div>
+
+                    <p className="text-[11px] text-indigo-600 dark:text-indigo-400">
+                        Student will be admitted from <strong>{formState.shift.startTime ? `${formatTime12h(formState.shift.startTime)} (minus ${formState.shift.earlyEntryGraceMinutes || 0}m grace)` : '—'}</strong> until <strong>{formState.shift.endTime ? formatTime12h(formState.shift.endTime) : '—'}</strong>. Scheduled exit = shift end time.
+                    </p>
+                </div>
+            )}
+        </>
+    );
 };
 
 // ── Helper: display shift badge ────────────────────────────────────────────────
@@ -65,7 +358,24 @@ const UserSubscriptionManagement = ({ libraryId }) => {
     const [graceDays, setGraceDays] = useState(3);
     const [grantingGraceId, setGrantingGraceId] = useState(null);
 
-    const canManageSubscriptions = currentUser?.role === 'admin' || currentUser?.role === 'library_owner';
+    // Edit Access Mode & Timing Dialog State
+    const editDialogRef = useRef(null);
+    const editDialogTitleId = useId();
+    const [editingUser, setEditingUser] = useState(null);
+    const [savingAccessId, setSavingAccessId] = useState(null);
+    const [editAccessForm, setEditAccessForm] = useState({
+        accessMode: 'DAILY_QUOTA',
+        dailyQuotaMinutes: '',
+        shift: { ...EMPTY_SHIFT }
+    });
+
+    const canManageSubscriptions = currentUser?.role === 'admin' || currentUser?.role === 'co-admin' || currentUser?.role === 'library_owner';
+
+    useEffect(() => {
+        if (editingUser && editDialogRef.current && !editDialogRef.current.open) {
+            editDialogRef.current.showModal();
+        }
+    }, [editingUser]);
 
     useEffect(() => {
         if (libraryId && canManageSubscriptions) {
@@ -145,52 +455,79 @@ const UserSubscriptionManagement = ({ libraryId }) => {
     };
 
     // ── Form field helpers ──────────────────────────────────────────────────────
-    const handleFormChange = (e) => {
-        const { name, value, type, checked } = e.target;
-        setSubscriptionForm(prev => ({ ...prev, [name]: type === 'checkbox' ? checked : value }));
+    const createFormHandlers = (setter) => ({
+        handleFieldChange: (e) => {
+            const { name, value, type, checked } = e.target;
+            setter(prev => ({ ...prev, [name]: type === 'checkbox' ? checked : value }));
+        },
+        handleShiftChange: (e) => {
+            const { name, value, type, checked } = e.target;
+            setter(prev => ({
+                ...prev,
+                shift: { ...prev.shift, [name]: type === 'checkbox' ? checked : value }
+            }));
+        },
+        handlePresetSelect: (e) => {
+            const preset = SHIFT_PRESETS.find(p => p.code === e.target.value) || SHIFT_PRESETS[SHIFT_PRESETS.length - 1];
+            setter(prev => ({
+                ...prev,
+                shift: {
+                    code:                   preset.code === 'CUSTOM' ? '' : preset.code,
+                    name:                   preset.name,
+                    startTime:              preset.startTime,
+                    endTime:                preset.endTime,
+                    earlyEntryGraceMinutes: preset.earlyEntryGraceMinutes,
+                    allowLateEntry:         preset.allowLateEntry
+                }
+            }));
+        },
+        handleAccessModeChange: (mode) => {
+            setter(prev => ({ ...prev, accessMode: mode }));
+        }
+    });
+
+    const activationHandlers = createFormHandlers(setSubscriptionForm);
+    const editAccessHandlers = createFormHandlers(setEditAccessForm);
+
+    const openEditAccessModal = (user) => {
+        const currentSub = user.studentDetails?.currentSubscription;
+        if (!currentSub?.subscriptionId) {
+            return toast.error("User does not have a subscription to update.");
+        }
+        setEditAccessForm({
+            accessMode: currentSub.accessMode || 'DAILY_QUOTA',
+            dailyQuotaMinutes: currentSub.dailyQuotaMinutes ? String(currentSub.dailyQuotaMinutes) : '',
+            shift: currentSub.shift ? {
+                code:                   currentSub.shift.code || '',
+                name:                   currentSub.shift.name || '',
+                startTime:              currentSub.shift.startTime || '',
+                endTime:                currentSub.shift.endTime || '',
+                earlyEntryGraceMinutes: currentSub.shift.earlyEntryGraceMinutes ?? 10,
+                allowLateEntry:         !!currentSub.shift.allowLateEntry
+            } : { ...EMPTY_SHIFT }
+        });
+        setEditingUser(user);
     };
 
-    const handleShiftChange = (e) => {
-        const { name, value, type, checked } = e.target;
-        setSubscriptionForm(prev => ({
-            ...prev,
-            shift: { ...prev.shift, [name]: type === 'checkbox' ? checked : value }
-        }));
+    const closeEditAccessModal = () => {
+        if (editDialogRef.current?.open) {
+            editDialogRef.current.close();
+        }
+        setEditingUser(null);
     };
 
-    const handlePresetSelect = (e) => {
-        const preset = SHIFT_PRESETS.find(p => p.code === e.target.value) || SHIFT_PRESETS[SHIFT_PRESETS.length - 1];
-        setSubscriptionForm(prev => ({
-            ...prev,
-            shift: {
-                code:                   preset.code,
-                name:                   preset.name,
-                startTime:              preset.startTime,
-                endTime:                preset.endTime,
-                earlyEntryGraceMinutes: preset.earlyEntryGraceMinutes,
-                allowLateEntry:         preset.allowLateEntry
-            }
-        }));
+    const handleDialogClose = () => {
+        if (editDialogRef.current) {
+            editDialogRef.current.returnValue = '';
+        }
+        setEditingUser(null);
     };
 
     // ── Validation ──────────────────────────────────────────────────────────────
     const validateForm = () => {
         if (!subscriptionForm.planId) { toast.error("Please select a plan"); return false; }
         if (subscriptionForm.pricePaid === '' && subscriptionForm.pricePaid !== 0) { toast.error("Please enter price paid"); return false; }
-
-        if (subscriptionForm.accessMode === 'FIXED_SHIFT') {
-            const { code, name, startTime, endTime } = subscriptionForm.shift;
-            if (!code || !name || !startTime || !endTime) {
-                toast.error("Fixed Shift requires code, name, start time, and end time.");
-                return false;
-            }
-            const timeRe = /^([01]\d|2[0-3]):([0-5]\d)$/;
-            if (!timeRe.test(startTime) || !timeRe.test(endTime)) {
-                toast.error("Shift times must be in HH:mm (24-hour) format.");
-                return false;
-            }
-        }
-        return true;
+        return validateAccessConfig(subscriptionForm);
     };
 
     const handleActivateSubscription = async (e) => {
@@ -199,21 +536,7 @@ const UserSubscriptionManagement = ({ libraryId }) => {
 
         try {
             setActivatingId(selectedUser._id);
-
-            const shiftPayload = subscriptionForm.accessMode === 'FIXED_SHIFT'
-                ? {
-                    code:                   subscriptionForm.shift.code.toUpperCase(),
-                    name:                   subscriptionForm.shift.name,
-                    startTime:              subscriptionForm.shift.startTime,
-                    endTime:                subscriptionForm.shift.endTime,
-                    earlyEntryGraceMinutes: Number(subscriptionForm.shift.earlyEntryGraceMinutes) || 10,
-                    allowLateEntry:         !!subscriptionForm.shift.allowLateEntry
-                }
-                : null;
-
-            const dailyQuota = subscriptionForm.accessMode === 'DAILY_QUOTA' && subscriptionForm.dailyQuotaMinutes
-                ? Number(subscriptionForm.dailyQuotaMinutes)
-                : null;
+            const { accessMode, shift: shiftPayload, dailyQuotaMinutes: dailyQuota } = buildAccessPayload(subscriptionForm);
 
             const response = await activateSubscriptionOffline(
                 selectedUser._id,
@@ -222,7 +545,7 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                 parseFloat(subscriptionForm.pricePaid),
                 subscriptionForm.startDate,
                 subscriptionForm.endDate,
-                subscriptionForm.accessMode,
+                accessMode,
                 shiftPayload,
                 dailyQuota
             );
@@ -238,6 +561,36 @@ const UserSubscriptionManagement = ({ libraryId }) => {
             toast.error(error.response?.data?.msg || "Failed to activate subscription");
         } finally {
             setActivatingId(null);
+        }
+    };
+
+    const handleUpdateSubscriptionAccess = async (e) => {
+        e.preventDefault();
+        if (!editingUser) return;
+        if (!validateAccessConfig(editAccessForm)) return;
+
+        const subId = editingUser.studentDetails?.currentSubscription?.subscriptionId;
+        if (!subId) {
+            toast.error("Subscription ID is missing.");
+            return;
+        }
+
+        try {
+            setSavingAccessId(editingUser._id);
+            const payload = buildAccessPayload(editAccessForm);
+            const response = await updateSubscriptionAccess(libraryId, subId, payload);
+
+            if (response.success) {
+                toast.success(`Updated timing & access mode for ${editingUser.name}`);
+                closeEditAccessModal();
+                fetchLibraryUsers();
+            } else {
+                toast.error(response.msg || "Failed to update subscription timing");
+            }
+        } catch (error) {
+            toast.error(error.response?.data?.msg || "Failed to update subscription timing");
+        } finally {
+            setSavingAccessId(null);
         }
     };
 
@@ -442,7 +795,7 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                                                         {subscription?.shift && <ShiftBadge shift={subscription.shift} />}
                                                         {subscription?.accessMode === 'DAILY_QUOTA' && subscription?.dailyQuotaMinutes && (
                                                             <span className="text-[10px] text-blue-600 dark:text-blue-400 flex items-center gap-1 font-medium">
-                                                                <Timer size={10} /> {Math.floor(subscription.dailyQuotaMinutes / 60)}h quota/day
+                                                                <Timer size={10} /> {formatQuotaMinutes(subscription.dailyQuotaMinutes)} quota/day
                                                             </span>
                                                         )}
                                                         {subscription?.graceDaysUsed > 0 && (
@@ -458,6 +811,12 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                                                         </span>
                                                         <span className="text-[11px] text-gray-500">Ends: {graceEndDate.toLocaleDateString()}</span>
                                                         <span className="text-[10px] text-purple-500 font-medium">{subscription.graceDaysAllowed} Extended Days</span>
+                                                        {subscription?.shift && <ShiftBadge shift={subscription.shift} />}
+                                                        {subscription?.accessMode === 'DAILY_QUOTA' && subscription?.dailyQuotaMinutes && (
+                                                            <span className="text-[10px] text-blue-600 dark:text-blue-400 flex items-center gap-1 font-medium">
+                                                                <Timer size={10} /> {formatQuotaMinutes(subscription.dailyQuotaMinutes)} quota/day
+                                                            </span>
+                                                        )}
                                                     </div>
                                                 ) : isGracePeriodExpired ? (
                                                     <div className="flex flex-col gap-1">
@@ -475,17 +834,32 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                                             <td className="px-6 py-4 whitespace-nowrap text-right">
                                                 {!isActive ? (
                                                     <div className="flex items-center justify-end gap-2">
+                                                        {subscription?.subscriptionId && subscription?.status !== 'cancelled' && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openEditAccessModal(user)}
+                                                                disabled={savingAccessId === user._id || grantingGraceId === user._id || activatingId === user._id || deletingId === user._id}
+                                                                title="Edit Access Mode & Timing"
+                                                                aria-label={`Edit Access Mode and Timing for ${user.name}`}
+                                                                className="inline-flex items-center justify-center p-2 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 rounded-xl hover:bg-indigo-100 dark:hover:bg-indigo-500/20 disabled:opacity-50 transition-colors shadow-sm"
+                                                            >
+                                                                <Edit2 size={16} />
+                                                            </button>
+                                                        )}
                                                         {subscription?.subscriptionId && (
                                                             <button
+                                                                type="button"
                                                                 onClick={() => openGraceModal(user)}
                                                                 disabled={grantingGraceId === user._id || activatingId === user._id || deletingId === user._id}
                                                                 title={subscription?.gracePeriodAllowed ? "Update Grace Period" : "Grant Grace Period"}
+                                                                aria-label={subscription?.gracePeriodAllowed ? `Update Grace Period for ${user.name}` : `Grant Grace Period for ${user.name}`}
                                                                 className="inline-flex items-center justify-center p-2 bg-purple-100 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 rounded-xl hover:bg-purple-200 dark:hover:bg-purple-800/50 disabled:opacity-50 transition-colors shadow-sm"
                                                             >
                                                                 <Gift size={16} />
                                                             </button>
                                                         )}
                                                         <button
+                                                            type="button"
                                                             onClick={() => openActivationModal(user)}
                                                             disabled={activatingId === user._id || grantingGraceId === user._id || deletingId === user._id}
                                                             className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 text-white text-xs font-bold rounded-xl hover:bg-blue-700 disabled:opacity-50 transition-colors shadow-sm"
@@ -494,12 +868,21 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                                                         </button>
                                                     </div>
                                                 ) : (
-                                                    <div className="flex items-center justify-end gap-3 mr-4">
-                                                        <span className="text-sm font-medium text-gray-400 dark:text-gray-500">Up to date</span>
+                                                    <div className="flex items-center justify-end gap-2">
                                                         <button
+                                                            type="button"
+                                                            onClick={() => openEditAccessModal(user)}
+                                                            disabled={savingAccessId === user._id || deletingId === user._id}
+                                                            className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-bold rounded-xl hover:bg-indigo-100 dark:hover:bg-indigo-500/20 border border-indigo-200/80 dark:border-indigo-500/20 disabled:opacity-50 transition-colors shadow-sm"
+                                                        >
+                                                            <Edit2 size={14} aria-hidden="true" /> Edit Timing
+                                                        </button>
+                                                        <button
+                                                            type="button"
                                                             onClick={() => handleDeleteSubscription(user._id, subscription.subscriptionId, user.name)}
-                                                            disabled={deletingId === user._id}
+                                                            disabled={deletingId === user._id || savingAccessId === user._id}
                                                             title="Cancel Subscription"
+                                                            aria-label={`Cancel Subscription for ${user.name}`}
                                                             className="inline-flex items-center justify-center p-2 bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 rounded-xl hover:bg-red-100 dark:hover:bg-red-500/20 disabled:opacity-50 transition-colors shadow-sm"
                                                         >
                                                             <Trash2 size={16} />
@@ -541,7 +924,7 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                                     <select
                                         name="planId"
                                         value={subscriptionForm.planId}
-                                        onChange={handleFormChange}
+                                        onChange={activationHandlers.handleFieldChange}
                                         className="w-full px-4 py-3 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/50 text-sm text-gray-900 dark:text-white appearance-none cursor-pointer"
                                         required
                                     >
@@ -554,171 +937,13 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                                     </select>
                                 </div>
 
-                                {/* Access Mode */}
-                                <div>
-                                    <label className="block text-xs font-bold text-gray-600 dark:text-gray-400 uppercase tracking-wider mb-2">Access Mode *</label>
-                                    <div className="grid grid-cols-2 gap-3">
-                                        {[
-                                            { value: 'DAILY_QUOTA', label: 'Daily Quota', desc: 'Time budget per day', icon: <Timer size={16} /> },
-                                            { value: 'FIXED_SHIFT', label: 'Fixed Shift', desc: 'Specific time window', icon: <Clock size={16} /> }
-                                        ].map(opt => (
-                                            <button
-                                                key={opt.value}
-                                                type="button"
-                                                onClick={() => setSubscriptionForm(prev => ({ ...prev, accessMode: opt.value }))}
-                                                className={`flex items-center gap-2 px-4 py-3 rounded-xl border-2 text-sm font-semibold transition-all text-left ${subscriptionForm.accessMode === opt.value
-                                                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300'
-                                                    : 'border-gray-200 dark:border-white/10 text-gray-600 dark:text-gray-400 hover:border-gray-300 dark:hover:border-white/20'
-                                                }`}
-                                            >
-                                                {opt.icon}
-                                                <div>
-                                                    <div>{opt.label}</div>
-                                                    <div className="text-[10px] font-normal opacity-70">{opt.desc}</div>
-                                                </div>
-                                            </button>
-                                        ))}
-                                    </div>
-                                </div>
-
-                                {/* Daily Quota (shown for DAILY_QUOTA) */}
-                                {subscriptionForm.accessMode === 'DAILY_QUOTA' && (
-                                    <div>
-                                        <label className="block text-xs font-bold text-gray-600 dark:text-gray-400 uppercase tracking-wider mb-2">Daily Quota (minutes)</label>
-                                        <div className="relative">
-                                            <Timer className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
-                                            <input
-                                                type="number"
-                                                name="dailyQuotaMinutes"
-                                                value={subscriptionForm.dailyQuotaMinutes}
-                                                onChange={handleFormChange}
-                                                placeholder="e.g. 300 (= 5 hours)"
-                                                min="1"
-                                                className="w-full pl-9 pr-4 py-3 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/50 text-sm text-gray-900 dark:text-white"
-                                            />
-                                        </div>
-                                        <p className="text-[11px] text-gray-400 mt-1">Leave blank to use plan's hoursPerDay setting.</p>
-                                    </div>
-                                )}
-
-                                {/* Fixed Shift Configuration */}
-                                {subscriptionForm.accessMode === 'FIXED_SHIFT' && (
-                                    <div className="space-y-4 p-4 bg-indigo-50 dark:bg-indigo-500/10 rounded-2xl border border-indigo-100 dark:border-indigo-500/20">
-                                        <div className="flex items-center gap-2 text-indigo-700 dark:text-indigo-300 font-bold text-sm">
-                                            <Clock size={16} /> Shift Configuration
-                                        </div>
-
-                                        {/* Preset Picker */}
-                                        <div>
-                                            <label className="block text-xs font-bold text-gray-600 dark:text-gray-400 uppercase tracking-wider mb-2">Quick Preset</label>
-                                            <select
-                                                onChange={handlePresetSelect}
-                                                className="w-full px-3 py-2.5 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl text-sm text-gray-900 dark:text-white appearance-none"
-                                            >
-                                                <option value="">-- Choose a preset or fill manually --</option>
-                                                {SHIFT_PRESETS.map(p => (
-                                                    <option key={p.code || 'custom'} value={p.code}>{p.label}</option>
-                                                ))}
-                                            </select>
-                                        </div>
-
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Shift Code *</label>
-                                                <input
-                                                    type="text"
-                                                    name="code"
-                                                    value={subscriptionForm.shift.code}
-                                                    onChange={handleShiftChange}
-                                                    placeholder="EVE"
-                                                    maxLength={10}
-                                                    className="w-full px-3 py-2.5 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl text-sm uppercase"
-                                                    required={subscriptionForm.accessMode === 'FIXED_SHIFT'}
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Shift Name *</label>
-                                                <input
-                                                    type="text"
-                                                    name="name"
-                                                    value={subscriptionForm.shift.name}
-                                                    onChange={handleShiftChange}
-                                                    placeholder="Evening Shift"
-                                                    className="w-full px-3 py-2.5 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl text-sm"
-                                                    required={subscriptionForm.accessMode === 'FIXED_SHIFT'}
-                                                />
-                                            </div>
-                                        </div>
-
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">
-                                                    Start Time * {subscriptionForm.shift.startTime && (
-                                                        <span className="text-purple-600 dark:text-purple-400 font-bold ml-1">
-                                                            ({formatTime12h(subscriptionForm.shift.startTime)})
-                                                        </span>
-                                                    )}
-                                                </label>
-                                                <input
-                                                    type="time"
-                                                    name="startTime"
-                                                    value={subscriptionForm.shift.startTime}
-                                                    onChange={handleShiftChange}
-                                                    className="w-full px-3 py-2.5 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl text-sm"
-                                                    required={subscriptionForm.accessMode === 'FIXED_SHIFT'}
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">
-                                                    End Time * {subscriptionForm.shift.endTime && (
-                                                        <span className="text-purple-600 dark:text-purple-400 font-bold ml-1">
-                                                            ({formatTime12h(subscriptionForm.shift.endTime)})
-                                                        </span>
-                                                    )}
-                                                </label>
-                                                <input
-                                                    type="time"
-                                                    name="endTime"
-                                                    value={subscriptionForm.shift.endTime}
-                                                    onChange={handleShiftChange}
-                                                    className="w-full px-3 py-2.5 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl text-sm"
-                                                    required={subscriptionForm.accessMode === 'FIXED_SHIFT'}
-                                                />
-                                            </div>
-                                        </div>
-
-                                        <div className="grid grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="block text-xs font-semibold text-gray-600 dark:text-gray-400 mb-1">Early Entry Grace (min)</label>
-                                                <input
-                                                    type="number"
-                                                    name="earlyEntryGraceMinutes"
-                                                    value={subscriptionForm.shift.earlyEntryGraceMinutes}
-                                                    onChange={handleShiftChange}
-                                                    min="0"
-                                                    className="w-full px-3 py-2.5 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl text-sm"
-                                                />
-                                            </div>
-                                            <div className="flex flex-col justify-end pb-1">
-                                                <label className="flex items-center gap-2 cursor-pointer">
-                                                    <input
-                                                        type="checkbox"
-                                                        name="allowLateEntry"
-                                                        checked={!!subscriptionForm.shift.allowLateEntry}
-                                                        onChange={handleShiftChange}
-                                                        className="w-4 h-4 rounded accent-indigo-600"
-                                                    />
-                                                    <span className="text-xs font-semibold text-gray-600 dark:text-gray-400">Allow Late Entry</span>
-                                                </label>
-                                                <p className="text-[10px] text-gray-400 mt-1">Student may enter after shift starts</p>
-                                            </div>
-                                        </div>
-
-                                        <p className="text-[11px] text-indigo-600 dark:text-indigo-400">
-                                            Student will be admitted from <strong>{subscriptionForm.shift.startTime ? `${formatTime12h(subscriptionForm.shift.startTime)} (minus ${subscriptionForm.shift.earlyEntryGraceMinutes}m grace)` : '—'}</strong> until <strong>{subscriptionForm.shift.endTime ? formatTime12h(subscriptionForm.shift.endTime) : '—'}</strong>. Scheduled exit = shift end time.
-                                        </p>
-                                    </div>
-                                )}
+                                <AccessModeFields
+                                    formState={subscriptionForm}
+                                    onAccessModeChange={activationHandlers.handleAccessModeChange}
+                                    onFieldChange={activationHandlers.handleFieldChange}
+                                    onShiftChange={activationHandlers.handleShiftChange}
+                                    onPresetSelect={activationHandlers.handlePresetSelect}
+                                />
 
                                 {/* Price & Dates */}
                                 <div className="grid grid-cols-2 gap-4">
@@ -730,7 +955,7 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                                                 type="number"
                                                 name="pricePaid"
                                                 value={subscriptionForm.pricePaid}
-                                                onChange={handleFormChange}
+                                                onChange={activationHandlers.handleFieldChange}
                                                 placeholder="0.00"
                                                 step="0.01"
                                                 min="0"
@@ -747,7 +972,7 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                                                 type="date"
                                                 name="startDate"
                                                 value={subscriptionForm.startDate}
-                                                onChange={handleFormChange}
+                                                onChange={activationHandlers.handleFieldChange}
                                                 className="w-full pl-9 pr-4 py-3 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/50 text-sm text-gray-900 dark:text-white"
                                             />
                                         </div>
@@ -763,7 +988,7 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                                                 type="date"
                                                 name="endDate"
                                                 value={subscriptionForm.endDate || ''}
-                                                onChange={handleFormChange}
+                                                onChange={activationHandlers.handleFieldChange}
                                                 className="w-full pl-9 pr-4 py-3 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/50 text-sm text-gray-900 dark:text-white"
                                                 required
                                             />
@@ -774,7 +999,7 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                                         <select
                                             name="paymentMethod"
                                             value={subscriptionForm.paymentMethod}
-                                            onChange={handleFormChange}
+                                            onChange={activationHandlers.handleFieldChange}
                                             className="w-full px-4 py-3 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/50 text-sm text-gray-900 dark:text-white appearance-none"
                                         >
                                             <option value="cash">Cash</option>
@@ -873,6 +1098,69 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                     </div>
                 )}
             </AnimatePresence>
+
+            {/* ── Edit Access Mode & Timing Native Dialog ──────────────────────── */}
+            <dialog
+                ref={editDialogRef}
+                closedby="closerequest"
+                aria-labelledby={editDialogTitleId}
+                onClose={handleDialogClose}
+                className="p-0 m-auto bg-transparent max-w-lg w-[calc(100%-2rem)] rounded-3xl shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-sm overflow-visible"
+            >
+                {editingUser && (
+                    <div className="bg-white dark:bg-[#18181b] rounded-3xl border border-gray-200 dark:border-white/10 overflow-hidden max-h-[90vh] flex flex-col">
+                        <div className="bg-indigo-50/70 dark:bg-indigo-500/10 p-6 border-b border-indigo-100 dark:border-white/10 relative">
+                            <button
+                                type="button"
+                                onClick={closeEditAccessModal}
+                                aria-label="Close dialog"
+                                className="absolute top-6 right-6 p-1 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-white transition-colors focus-visible:outline-2 focus-visible:outline-blue-500"
+                            >
+                                <X size={20} aria-hidden="true" />
+                            </button>
+                            <h1 id={editDialogTitleId} className="text-xl font-bold text-gray-900 dark:text-white pr-8">
+                                Update Access Mode & Timing
+                            </h1>
+                            <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
+                                Editing <strong className="text-gray-900 dark:text-white">{editingUser.name}</strong>
+                                {editingUser.studentDetails?.currentSubscription?.planName && (
+                                    <span className="ml-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                                        ({editingUser.studentDetails.currentSubscription.planName})
+                                    </span>
+                                )}
+                            </p>
+                        </div>
+
+                        <form onSubmit={handleUpdateSubscriptionAccess} className="p-6 space-y-5 overflow-y-auto">
+                            <AccessModeFields
+                                formState={editAccessForm}
+                                onAccessModeChange={editAccessHandlers.handleAccessModeChange}
+                                onFieldChange={editAccessHandlers.handleFieldChange}
+                                onShiftChange={editAccessHandlers.handleShiftChange}
+                                onPresetSelect={editAccessHandlers.handlePresetSelect}
+                                quotaHint="Leave blank to fall back to the plan's default hoursPerDay."
+                            />
+
+                            <div className="flex gap-3 pt-2">
+                                <button
+                                    type="button"
+                                    onClick={closeEditAccessModal}
+                                    className="flex-1 py-3 bg-gray-100 dark:bg-white/5 text-gray-700 dark:text-gray-300 rounded-xl hover:bg-gray-200 dark:hover:bg-white/10 transition-colors font-medium text-sm"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingAccessId === editingUser._id}
+                                    className="flex-[2] py-3 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-50 transition-colors font-bold text-sm shadow-md"
+                                >
+                                    {savingAccessId === editingUser._id ? 'Saving...' : 'Save Changes'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+            </dialog>
         </div>
     );
 };

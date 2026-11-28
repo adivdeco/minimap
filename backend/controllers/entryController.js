@@ -897,6 +897,187 @@ exports.activateSubscriptionOffline = async (req, res) => {
 };
 
 // ============================================================
+// 5B. UPDATE SUBSCRIPTION ACCESS MODE / TIMING  (Owner/Admin)
+// ============================================================
+exports.updateSubscriptionAccess = async (req, res) => {
+    const session = await mongoose.startSession();
+    session.startTransaction();
+
+    try {
+        const { libraryId, subscriptionId } = req.params;
+        const {
+            accessMode,
+            shift             = null,
+            dailyQuotaMinutes = null
+        } = req.body;
+
+        const adminId   = req.user._id;
+        const adminRole = req.user.role;
+
+        if (!accessMode || !['FIXED_SHIFT', 'DAILY_QUOTA'].includes(accessMode)) {
+            throw new AppError('Invalid accessMode. Must be FIXED_SHIFT or DAILY_QUOTA.', 400, 'INVALID_ACCESS_MODE');
+        }
+
+        const library = await Library.findById(libraryId).session(session);
+        if (!library) throw new AppError('Library not found', 404, 'NOT_FOUND');
+
+        const isAdmin        = adminRole === 'admin' || adminRole === 'co-admin';
+        const isLibraryOwner = adminRole === 'library_owner' && library.ownerId.toString() === adminId.toString();
+        if (!isAdmin && !isLibraryOwner) throw new AppError('Unauthorized', 403, 'FORBIDDEN');
+
+        const subscription = await Subscription.findById(subscriptionId).session(session);
+        if (!subscription) throw new AppError('Subscription not found', 404, 'NOT_FOUND');
+        if (subscription.libraryId.toString() !== libraryId.toString()) {
+            throw new AppError('Subscription does not belong to this library', 400, 'BAD_REQUEST');
+        }
+        if (subscription.status === 'cancelled') {
+            throw new AppError('Cannot update a cancelled subscription.', 400, 'BAD_REQUEST');
+        }
+
+        const plan = await resolvePlan(subscription.planId, library);
+
+        if (accessMode === 'FIXED_SHIFT') {
+            const code      = shift?.code ? String(shift.code).trim().toUpperCase() : '';
+            const name      = shift?.name ? String(shift.name).trim() : '';
+            const startTime = shift?.startTime ? String(shift.startTime).trim() : '';
+            const endTime   = shift?.endTime ? String(shift.endTime).trim() : '';
+
+            if (!code || !name || !startTime || !endTime) {
+                throw new AppError(
+                    'FIXED_SHIFT subscriptions require shift.code, shift.name, shift.startTime, and shift.endTime.',
+                    400, 'MISSING_SHIFT'
+                );
+            }
+            const timeRe = /^([01]\d|2[0-3]):([0-5]\d)$/;
+            if (!timeRe.test(startTime) || !timeRe.test(endTime)) {
+                throw new AppError('shift.startTime and shift.endTime must be HH:mm (24-hour).', 400, 'INVALID_SHIFT_TIME');
+            }
+            const graceNum = (shift?.earlyEntryGraceMinutes !== undefined && shift?.earlyEntryGraceMinutes !== '' && shift?.earlyEntryGraceMinutes !== null)
+                ? Number(shift.earlyEntryGraceMinutes)
+                : 10;
+            if (!Number.isFinite(graceNum) || graceNum < 0) {
+                throw new AppError('earlyEntryGraceMinutes must be a non-negative number.', 400, 'INVALID_SHIFT');
+            }
+
+            subscription.accessMode = 'FIXED_SHIFT';
+            subscription.shift = {
+                code,
+                name,
+                startTime,
+                endTime,
+                earlyEntryGraceMinutes: graceNum,
+                allowLateEntry: shift.allowLateEntry === true
+            };
+            subscription.dailyQuotaMinutes = null;
+        } else {
+            let effectiveQuota = null;
+            if (dailyQuotaMinutes !== null && dailyQuotaMinutes !== undefined && dailyQuotaMinutes !== '') {
+                const parsedQuota = Number(dailyQuotaMinutes);
+                if (!Number.isFinite(parsedQuota) || parsedQuota <= 0) {
+                    throw new AppError('dailyQuotaMinutes must be a positive number.', 400, 'INVALID_QUOTA');
+                }
+                effectiveQuota = parsedQuota;
+            } else if (plan?.hoursPerDay) {
+                effectiveQuota = plan.hoursPerDay * 60;
+            }
+
+            subscription.accessMode        = 'DAILY_QUOTA';
+            subscription.shift             = null;
+            subscription.dailyQuotaMinutes = effectiveQuota;
+        }
+
+        await subscription.save({ session });
+
+        // If user is currently checked into a seat at this library, sync active seat & open session timing
+        const occupiedSeat = await Seat.findOne({
+            libraryId: library._id,
+            currentOccupant: subscription.userId,
+            status: 'Occupied'
+        }).session(session);
+
+        if (occupiedSeat) {
+            const tz = library.timezone || 'Asia/Kolkata';
+            const now = new Date();
+            let newExpectedEndTime = occupiedSeat.expectedEndTime;
+            let scheduledStart = null;
+            let scheduledEnd = null;
+            let shiftCode = null;
+            let shiftName = null;
+
+            if (subscription.accessMode === 'FIXED_SHIFT' && subscription.shift) {
+                const boundaries = resolveShiftBoundaries(subscription.shift, now, tz);
+                scheduledStart     = boundaries.scheduledStart;
+                scheduledEnd       = boundaries.scheduledEnd;
+                newExpectedEndTime = boundaries.scheduledEnd;
+                shiftCode          = subscription.shift.code;
+                shiftName          = subscription.shift.name;
+            } else {
+                const dailyStats = await getDailyStats(subscription.userId, library._id, tz, session);
+                const quotaMinutes = subscription.dailyQuotaMinutes || ((plan?.hoursPerDay || 5) * 60);
+                const occupiedSince = occupiedSeat.occupiedSince ? new Date(occupiedSeat.occupiedSince) : now;
+                const remainingFromCheckIn = Math.max(0, quotaMinutes - dailyStats.minutesUsed);
+                newExpectedEndTime = new Date(occupiedSince.getTime() + remainingFromCheckIn * 60000);
+                scheduledEnd = newExpectedEndTime;
+            }
+
+            await Seat.findByIdAndUpdate(
+                occupiedSeat._id,
+                { $set: { expectedEndTime: newExpectedEndTime } },
+                { session }
+            );
+
+            await User.findByIdAndUpdate(
+                subscription.userId,
+                { $set: { 'studentDetails.assignedSeat.expectedEndTime': newExpectedEndTime } },
+                { session }
+            );
+
+            const serviceDate = getServiceDateMidnight(occupiedSeat.occupiedSince || now, tz);
+            await Attendance.findOneAndUpdate(
+                {
+                    userId: subscription.userId,
+                    libraryId: library._id,
+                    date: serviceDate,
+                    sessions: {
+                        $elemMatch: {
+                            seatNumber: occupiedSeat.seatNumber,
+                            checkOutTime: null,
+                            sessionStatus: 'open'
+                        }
+                    }
+                },
+                {
+                    $set: {
+                        'sessions.$.accessMode':     subscription.accessMode,
+                        'sessions.$.shiftCode':      shiftCode,
+                        'sessions.$.shiftName':      shiftName,
+                        'sessions.$.scheduledStart': scheduledStart,
+                        'sessions.$.scheduledEnd':   scheduledEnd
+                    }
+                },
+                { session }
+            );
+        }
+
+        authMiddleware.invalidateUserCache(subscription.userId);
+
+        await session.commitTransaction();
+        res.status(200).json({
+            success: true,
+            msg: 'Subscription access mode and timing updated successfully',
+            subscription
+        });
+
+    } catch (err) {
+        await session.abortTransaction();
+        console.error('Update Sub Access Error:', err);
+        handleAppError(err, res, 'Failed to update subscription access mode');
+    } finally {
+        session.endSession();
+    }
+};
+
+// ============================================================
 // 6. CANCEL/DELETE SUBSCRIPTION  (Admin/Owner)
 // ============================================================
 exports.deleteSubscription = async (req, res) => {

@@ -73,6 +73,22 @@ export const grantGracePeriod = async (libraryId, subscriptionId, graceDays) => 
     return response.data;
 };
 
+/**
+ * Update Access Mode / Timing on an existing Subscription (Admin/Owner only).
+ *
+ * @param {string}      libraryId
+ * @param {string}      subscriptionId
+ * @param {Object}      payload - { accessMode: 'FIXED_SHIFT' | 'DAILY_QUOTA', shift, dailyQuotaMinutes }
+ */
+export const updateSubscriptionAccess = async (libraryId, subscriptionId, { accessMode, shift = null, dailyQuotaMinutes = null }) => {
+    const response = await api.patch(`/entry/subscription/${libraryId}/${subscriptionId}`, {
+        accessMode,
+        shift,
+        dailyQuotaMinutes
+    });
+    return response.data;
+};
+
 // Delete/Cancel Subscription (Admin/Owner only)
 export const deleteSubscription = async (libraryId, subscriptionId) => {
     const response = await api.delete(`/entry/subscription/${libraryId}/${subscriptionId}`);

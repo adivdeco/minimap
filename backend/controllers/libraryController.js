@@ -1186,7 +1186,10 @@ const getUserAnalytics = async (req, res) => {
                 gracePeriodAllowed: sub.gracePeriodAllowed,
                 graceDaysAllowed: sub.graceDaysAllowed,
                 graceDaysUsed: sub.graceDaysUsed,
-                graceStartDate: sub.graceStartDate
+                graceStartDate: sub.graceStartDate,
+                accessMode: sub.accessMode || 'DAILY_QUOTA',
+                shift: sub.shift || null,
+                dailyQuotaMinutes: sub.dailyQuotaMinutes || null
             };
         });
 
@@ -1201,6 +1204,7 @@ const getUserAnalytics = async (req, res) => {
                 joinedAt: user.createdAt
             },
             subscription: {
+                subscriptionId: currentSubscription._id,
                 planName: currentSubscription.planName || planDetails?.name || 'Unknown',
                 planId: currentSubscription.planId,
                 startDate: currentSubscription.startDate,
@@ -1211,6 +1215,9 @@ const getUserAnalytics = async (req, res) => {
                 graceDaysAllowed: currentSubscription.graceDaysAllowed,
                 graceDaysUsed: currentSubscription.graceDaysUsed,
                 graceStartDate: currentSubscription.graceStartDate,
+                accessMode: currentSubscription.accessMode || 'DAILY_QUOTA',
+                shift: currentSubscription.shift || null,
+                dailyQuotaMinutes: currentSubscription.dailyQuotaMinutes || null,
                 daysRemaining: currentSubscription.status === 'active'
                     ? Math.ceil((new Date(currentSubscription.expiryDate) - new Date()) / (1000 * 60 * 60 * 24))
                     : 0
