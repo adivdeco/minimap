@@ -4,11 +4,12 @@ import { useAuth } from '../context/AuthContext';
 import Navbar from '../components/Navbar';
 import PlanManagement from '../components/PlanManagement';
 import UserSubscriptionManagement from '../components/UserSubscriptionManagement';
+import SeatManagement from '../components/SeatManagement';
 import NoticeManagement from '../components/NoticeManagement';
 import AdminAnalytics from '../components/dashboard/AdminAnalytics';
 import OccupancyWidget from '../components/dashboard/OccupancyWidget';
 import { toast } from 'react-toastify';
-import { Settings, Users, DollarSign, ArrowLeft, BellRing, LayoutDashboard, ChevronLeft } from 'lucide-react';
+import { Settings, Users, DollarSign, ArrowLeft, BellRing, LayoutDashboard, ChevronLeft, Armchair } from 'lucide-react';
 import LoadingSpinner from '../components/LoadingSpinner';
 import { motion, AnimatePresence } from 'framer-motion';
 import axiosClient from '../api/axiosClient';
@@ -63,6 +64,7 @@ const LibraryAdminPanel = () => {
     const tabs = [
         { id: 'analytics', label: 'Analytics', icon: LayoutDashboard },
         { id: 'subscriptions', label: 'Users', icon: Users },
+        { id: 'seats', label: 'Seats', icon: Armchair },
         { id: 'plans', label: 'Plans', icon: DollarSign },
         { id: 'notices', label: 'Notices', icon: BellRing },
     ];
@@ -145,6 +147,7 @@ const LibraryAdminPanel = () => {
                         >
                             {activeTab === 'analytics' && <AdminAnalytics libraryId={libraryId} />}
                             {activeTab === 'subscriptions' && <UserSubscriptionManagement libraryId={libraryId} />}
+                            {activeTab === 'seats' && <SeatManagement libraryId={libraryId} allowLayoutEdit={false} />}
                             {activeTab === 'plans' && <PlanManagement libraryId={libraryId} />}
                             {activeTab === 'notices' && <NoticeManagement libraryId={libraryId} />}
                         </motion.div>
@@ -153,7 +156,7 @@ const LibraryAdminPanel = () => {
             </div>
 
             {/* Mobile Bottom Navigation */}
-            <div className="fixed bottom-0 left-0 right-0 z-50 sm:hidden bg-white/90 dark:bg-[#0F0F12]/90 backdrop-blur-xl border-t border-gray-200 dark:border-white/10 px-6 py-3 flex items-center justify-between">
+            <div className="fixed bottom-0 left-0 right-0 z-50 sm:hidden bg-white/90 dark:bg-[#0F0F12]/90 backdrop-blur-xl border-t border-gray-200 dark:border-white/10 px-3 py-3 flex items-center justify-between">
                 {tabs.map((tab) => {
                     const Icon = tab.icon;
                     const isActive = activeTab === tab.id;

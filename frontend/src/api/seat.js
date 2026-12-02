@@ -49,6 +49,16 @@ export const reserveSeat = async (seatId, reservationData) => {
     }
 };
 
+export const updateReservation = async (seatId, reservationData) => {
+    try {
+        // reservationData: { reservationIndex, userId, startTime, endTime }
+        const response = await api.patch(`/seats/${seatId}/reservation`, reservationData);
+        return response.data;
+    } catch (error) {
+        throw error;
+    }
+};
+
 export const cancelReservation = async (seatId, reservationIndex) => {
     try {
         // Send reservationIndex in body for targeted cancellation
@@ -59,4 +69,18 @@ export const cancelReservation = async (seatId, reservationIndex) => {
     } catch (error) {
         throw error;
     }
+};
+
+export const getSeatHistoryCalendar = async (libraryId, month, year) => {
+    const response = await api.get(`/seats/library/${libraryId}/history-calendar`, {
+        params: { month, year }
+    });
+    return response.data;
+};
+
+export const getSeatHistoryByDate = async (libraryId, date) => {
+    const response = await api.get(`/seats/library/${libraryId}/history`, {
+        params: { date }
+    });
+    return response.data;
 };

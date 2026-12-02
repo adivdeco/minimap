@@ -702,6 +702,12 @@ const UserCard = ({ user, onClick, onRemove }) => {
   }
 
   // Subscription label & style
+  const isExpired = Boolean(
+    isGracePeriodExpired ||
+    subscription?.status === 'expired' ||
+    (subscription?.status === 'active' && subscription?.expiryDate && new Date(subscription.expiryDate) <= new Date())
+  );
+
   let subStatusLabel = subscription?.status ? subscription.status.charAt(0).toUpperCase() + subscription.status.slice(1) : 'No Plan';
   let subStatusBadge = 'bg-gray-100 text-gray-700 dark:bg-white/10 dark:text-gray-300 border-gray-200 dark:border-white/10';
 
@@ -711,12 +717,23 @@ const UserCard = ({ user, onClick, onRemove }) => {
   } else if (isInGracePeriod) {
     subStatusLabel = 'Grace Period';
     subStatusBadge = 'bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-400 border-purple-200/80 dark:border-purple-800/40';
-  } else if (isGracePeriodExpired || subscription?.status === 'expired') {
+  } else if (isExpired) {
     subStatusLabel = 'Expired';
     subStatusBadge = 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400 border-rose-200/80 dark:border-rose-800/40';
   }
 
   const subInfo = subscription ? getSubscriptionInfo(subscription) : null;
+
+  // Library joining date & time for this particular library
+  const joinTimestamp = user.libraryJoinedAt || user.joinedAt;
+  const joinDateObj = joinTimestamp ? new Date(joinTimestamp) : null;
+  const hasValidJoinDate = Boolean(joinDateObj && !isNaN(joinDateObj.getTime()));
+  const joinedDateStr = hasValidJoinDate
+    ? joinDateObj.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+    : 'N/A';
+  const joinedTimeStr = hasValidJoinDate
+    ? joinDateObj.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true })
+    : null;
 
   // Presence logic: strictly from attendance records, distinct from subscription
   const isPresent = Boolean(user.attendance?.isPresentToday);
@@ -801,16 +818,19 @@ const UserCard = ({ user, onClick, onRemove }) => {
 
           <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400 pt-1">
             <span>Paid: <strong className="text-gray-900 dark:text-white font-semibold">{formatCurrency(subscription?.pricePaid || 0)}</strong></span>
-            {isActive && subInfo && (
+            {isActive && subInfo ? (
               <span className={subInfo.isExpiringSoon ? 'text-rose-600 font-semibold' : 'text-purple-600 dark:text-purple-400 font-medium'}>
                 {subInfo.daysRemaining} days left
               </span>
-            )}
-            {isInGracePeriod && (
+            ) : isInGracePeriod ? (
               <span className="text-purple-600 dark:text-purple-400 font-semibold flex items-center gap-1">
                 <Gift size={11} /> {subscription.graceDaysAllowed} grace days
               </span>
-            )}
+            ) : isExpired ? (
+              <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                Expired{subscription?.expiryDate ? ` · ${new Date(subscription.expiryDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : ''}
+              </span>
+            ) : null}
           </div>
           {subscription?.shift && (
             <div className="flex items-center gap-1.5 mt-2 pt-2 border-t border-gray-100 dark:border-white/5 text-[11px]">
@@ -825,16 +845,18 @@ const UserCard = ({ user, onClick, onRemove }) => {
         </div>
       </div>
 
-      {/* Bottom: Quick Attendance Summary */}
+      {/* Bottom: Joining Date & Time in this Library */}
       <div className="pt-3 border-t border-gray-100 dark:border-white/5 flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
         <span className="flex items-center gap-1.5 font-medium">
-          <Clock className="w-3.5 h-3.5 text-purple-500" />
-          {formatHours(user.attendance?.totalMinutesUsed || 0)}
+          <Calendar className="w-3.5 h-3.5 text-purple-500" />
+          Joined {joinedDateStr}
         </span>
-        <span className="flex items-center gap-1.5 font-medium">
-          <Activity className="w-3.5 h-3.5 text-blue-500" />
-          {user.attendance?.totalSessions || 0} sessions
-        </span>
+        {joinedTimeStr && (
+          <span className="flex items-center gap-1 text-[11px] text-gray-400 dark:text-gray-500 font-medium">
+            <Clock className="w-3 h-3" />
+            {joinedTimeStr}
+          </span>
+        )}
       </div>
     </motion.div>
   );
@@ -939,22 +961,29 @@ const MemberProfileModal = ({
   };
 
   const monthName = currentMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const shortMonthName = currentMonth.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
 
   // Generate calendar days
   const firstDayOfWeek = (new Date(year, month, 1).getDay() + 6) % 7; // Monday = 0
   const daysInMonth = new Date(year, month + 1, 0).getDate();
 
-  // Monthly summary stats for current visible month
+  // Monthly summary stats for current visible/selected month (defaults to current month)
   const currentMonthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
   let monthPresentDays = 0;
   let monthTotalMinutes = 0;
+  let monthTotalSessions = 0;
 
   attendanceMap.forEach((entry, key) => {
     if (key.startsWith(currentMonthPrefix) && (entry.totalDurationMinutes > 0 || entry.sessionCount > 0)) {
       monthPresentDays += 1;
-      monthTotalMinutes += entry.totalDurationMinutes;
+      monthTotalMinutes += entry.totalDurationMinutes || 0;
+      monthTotalSessions += entry.sessionCount || entry.sessions?.length || 0;
     }
   });
+
+  const monthAvgSessionMinutes = monthTotalSessions > 0
+    ? Math.round(monthTotalMinutes / monthTotalSessions)
+    : 0;
 
   // Selected Day Details
   const selectedDayRecord = attendanceMap.get(selectedDate);
@@ -1140,35 +1169,53 @@ const MemberProfileModal = ({
                     </button>
                   </span>
                 )}
+                {(user.libraryJoinedAt || user.joinedAt) && (
+                  <span className="flex items-center gap-1.5">
+                    <Calendar size={13} className="text-gray-400" />
+                    <span>
+                      Joined {new Date(user.libraryJoinedAt || user.joinedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                    </span>
+                  </span>
+                )}
               </div>
             </div>
           </div>
 
-          {/* 2. ATTENDANCE METRICS SUMMARY */}
-          <div className="grid grid-cols-3 gap-3.5">
-            <div className="p-4 bg-gray-50 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5 rounded-2xl text-center">
-              <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block mb-1">
-                Total Sessions
+          {/* 2. ATTENDANCE METRICS SUMMARY (Scoped to selected / current month) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                Monthly Summary · {monthName}
               </span>
-              <span className="text-2xl font-black text-gray-900 dark:text-white">
-                {stats.totalSessions || 0}
-              </span>
-            </div>
-            <div className="p-4 bg-gray-50 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5 rounded-2xl text-center">
-              <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block mb-1">
-                Study Hours
-              </span>
-              <span className="text-2xl font-black text-purple-600 dark:text-purple-400">
-                {stats.totalHoursUsed || 0}h
+              <span className="text-[11px] font-semibold text-purple-600 dark:text-purple-400">
+                {monthPresentDays} active day{monthPresentDays === 1 ? '' : 's'}
               </span>
             </div>
-            <div className="p-4 bg-gray-50 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5 rounded-2xl text-center">
-              <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block mb-1">
-                Avg Session
-              </span>
-              <span className="text-2xl font-black text-gray-900 dark:text-white">
-                {formatHours(stats.averageSessionDuration || 0)}
-              </span>
+            <div className="grid grid-cols-3 gap-3.5">
+              <div className="p-4 bg-gray-50 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5 rounded-2xl text-center">
+                <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block mb-1">
+                  Sessions ({shortMonthName})
+                </span>
+                <span className="text-2xl font-black text-gray-900 dark:text-white">
+                  {monthTotalSessions}
+                </span>
+              </div>
+              <div className="p-4 bg-gray-50 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5 rounded-2xl text-center">
+                <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block mb-1">
+                  Study Hours ({shortMonthName})
+                </span>
+                <span className="text-2xl font-black text-purple-600 dark:text-purple-400">
+                  {formatHours(monthTotalMinutes)}
+                </span>
+              </div>
+              <div className="p-4 bg-gray-50 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5 rounded-2xl text-center">
+                <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block mb-1">
+                  Avg Session ({shortMonthName})
+                </span>
+                <span className="text-2xl font-black text-gray-900 dark:text-white">
+                  {formatHours(monthAvgSessionMinutes)}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -1484,7 +1531,8 @@ const MemberProfileModal = ({
               {subscriptionHistory.length > 0 ? (
                 <div className="relative pl-6 space-y-3 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-0.5 before:bg-gray-200 dark:before:bg-white/10">
                   {subscriptionHistory.map((sub, idx) => {
-                    const isSubEntryActive = sub.status === 'active';
+                    const isSubEntryActive = sub.status === 'active' && new Date(sub.expiryDate) > new Date();
+                    const subEntryStatusLabel = (sub.status === 'active' && !isSubEntryActive) ? 'expired' : sub.status;
                     return (
                       <div key={idx} className="relative group">
                         <span
@@ -1503,7 +1551,7 @@ const MemberProfileModal = ({
                                     : 'bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-400'
                                 }`}
                               >
-                                {sub.status}
+                                {subEntryStatusLabel}
                               </span>
                             </div>
                             <span className="text-xs text-gray-400 mt-0.5 block">

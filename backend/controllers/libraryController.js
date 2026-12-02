@@ -878,6 +878,27 @@ const getLibraryUsers = async (req, res) => {
             });
         }
 
+        // Get each user's earliest subscription date in THIS library (actual library join date/time)
+        const joinDateAgg = await Subscription.aggregate([
+            {
+                $match: {
+                    libraryId: library._id,
+                    userId: { $in: userIds }
+                }
+            },
+            {
+                $group: {
+                    _id: '$userId',
+                    firstJoinedAt: { $min: { $ifNull: ['$startDate', '$createdAt'] } },
+                    firstSubCreatedAt: { $min: '$createdAt' }
+                }
+            }
+        ]);
+        const joinDateMap = new Map();
+        joinDateAgg.forEach(item => {
+            joinDateMap.set(item._id.toString(), item.firstSubCreatedAt || item.firstJoinedAt);
+        });
+
         // Get attendance summary for each user
         const attendanceData = await Attendance.aggregate([
             {
@@ -1005,7 +1026,8 @@ const getLibraryUsers = async (req, res) => {
                         isCurrentlyInside: todayInfo ? todayInfo.isCurrentlyInside : false,
                         presenceStatus: isPresent ? 'Present' : (hasEverVisited ? 'Absent' : 'No recent activity')
                     },
-                    joinedAt: sub.userId.createdAt
+                    libraryJoinedAt: joinDateMap.get(userIdStr) || sub.createdAt || sub.startDate,
+                    joinedAt: joinDateMap.get(userIdStr) || sub.createdAt || sub.startDate
                 });
             }
         });
@@ -1193,6 +1215,9 @@ const getUserAnalytics = async (req, res) => {
             };
         });
 
+        const firstLibrarySub = subscriptions[subscriptions.length - 1];
+        const libraryJoinedAt = firstLibrarySub?.createdAt || firstLibrarySub?.startDate || user.createdAt;
+
         res.status(200).json({
             message: "User analytics retrieved successfully",
             user: {
@@ -1201,7 +1226,8 @@ const getUserAnalytics = async (req, res) => {
                 email: user.email,
                 phone: user.phone || 'N/A',
                 avatar: user.avatar || '',
-                joinedAt: user.createdAt
+                joinedAt: libraryJoinedAt,
+                libraryJoinedAt
             },
             subscription: {
                 subscriptionId: currentSubscription._id,

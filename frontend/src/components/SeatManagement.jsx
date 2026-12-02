@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { RefreshCw, User, Armchair, AlertCircle, Wrench, Clock, LayoutGrid, Map, ChevronDown, Trash2, Plus, X } from 'lucide-react';
-import { getLibrarySeats, updateSeatStatus, reserveSeat, cancelReservation } from '../api/seat';
+import React, { useState, useEffect, useMemo, useId } from 'react';
+import { RefreshCw, User, Armchair, AlertCircle, Wrench, Clock, LayoutGrid, Map, ChevronDown, Trash2, Plus, X, Edit2, History } from 'lucide-react';
+import { getLibrarySeats, updateSeatStatus, reserveSeat, updateReservation, cancelReservation } from '../api/seat';
 import axiosClient from '../api/axiosClient';
 import { toast } from 'react-toastify';
 import SeatCanvas from './SeatCanvas';
+import SeatHistoryModal from './SeatHistoryModal';
 import { formatTime12h, formatTimeRange12h } from '../lib/utils';
 
 // --- HELPER: Check if a seat has a reservation overlapping a given time range ---
@@ -37,7 +38,7 @@ const computeDisplayStatus = (seat, filterStart, filterEnd) => {
   return 'Available';
 };
 
-const SeatManagement = ({ libraryId, userRole, isOwner }) => {
+const SeatManagement = ({ libraryId, userRole, isOwner, allowLayoutEdit = true }) => {
   const [seats, setSeats] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('All');
@@ -45,6 +46,7 @@ const SeatManagement = ({ libraryId, userRole, isOwner }) => {
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [viewMode, setViewMode] = useState('canvas');
   const [isEditMode, setIsEditMode] = useState(false);
+  const [historyModalState, setHistoryModalState] = useState({ open: false, seatNumber: '' });
 
   const [users, setUsers] = useState([]);
 
@@ -101,21 +103,32 @@ const SeatManagement = ({ libraryId, userRole, isOwner }) => {
 
   const handleSeatReservation = async (seatId, reservationData) => {
     try {
-      await reserveSeat(seatId, reservationData);
+      const res = await reserveSeat(seatId, reservationData);
       toast.success("Seat reserved successfully");
       setRefreshTrigger(prev => prev + 1);
-      setSelectedSeat(null);
+      setSelectedSeat(res?.seat || null);
     } catch (error) {
       toast.error(error.response?.data?.message || "Failed to reserve seat");
     }
   };
 
+  const handleUpdateReservation = async (seatId, reservationData) => {
+    try {
+      const res = await updateReservation(seatId, reservationData);
+      toast.success("Reservation updated successfully");
+      setRefreshTrigger(prev => prev + 1);
+      setSelectedSeat(res?.seat || null);
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Failed to update reservation");
+    }
+  };
+
   const handleCancelReservation = async (seatId, reservationIndex) => {
     try {
-      await cancelReservation(seatId, reservationIndex);
+      const res = await cancelReservation(seatId, reservationIndex);
       toast.success("Reservation cancelled");
       setRefreshTrigger(prev => prev + 1);
-      setSelectedSeat(null);
+      setSelectedSeat(res?.seat || null);
     } catch (error) {
       toast.error(error.response?.data?.message || "Failed to cancel reservation");
     }
@@ -169,6 +182,19 @@ const SeatManagement = ({ libraryId, userRole, isOwner }) => {
                 <LayoutGrid size={20} />
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setHistoryModalState({ open: true, seatNumber: '' })}
+              disabled={isEditMode}
+              className={`flex items-center gap-2 px-4 py-2 rounded-lg font-semibold text-sm transition border ${isEditMode
+                ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed'
+                : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100 shadow-sm'
+              }`}
+              title="View past seat occupancy by date"
+            >
+              <History size={17} /> Seat History
+            </button>
 
             <button
               onClick={fetchSeats}
@@ -275,10 +301,10 @@ const SeatManagement = ({ libraryId, userRole, isOwner }) => {
           seats={displayedSeats}
           libraryId={libraryId}
           onUpdate={setSelectedSeat}
-          isOwner={isOwner || true}
+          isOwner={allowLayoutEdit}
           refreshSeats={fetchSeats}
-          isEditMode={isEditMode}
-          setIsEditMode={setIsEditMode}
+          isEditMode={allowLayoutEdit ? isEditMode : false}
+          setIsEditMode={allowLayoutEdit ? setIsEditMode : () => {}}
           filterStartTime={filterStartTime}
           filterEndTime={filterEndTime}
         />
@@ -359,12 +385,25 @@ const SeatManagement = ({ libraryId, userRole, isOwner }) => {
           onClose={() => setSelectedSeat(null)}
           onUpdate={handleSeatUpdate}
           onReserve={handleSeatReservation}
+          onUpdateReservation={handleUpdateReservation}
           onCancelReservation={handleCancelReservation}
+          onViewHistory={(seatNum) => {
+            setSelectedSeat(null);
+            setHistoryModalState({ open: true, seatNumber: seatNum });
+          }}
           users={users}
           filterStartTime={filterStartTime}
           filterEndTime={filterEndTime}
         />
       )}
+
+      {/* --- MODAL: SEAT OCCUPANCY HISTORY --- */}
+      <SeatHistoryModal
+        isOpen={historyModalState.open}
+        libraryId={libraryId}
+        initialSeatNumber={historyModalState.seatNumber}
+        onClose={() => setHistoryModalState({ open: false, seatNumber: '' })}
+      />
     </div>
   );
 };
@@ -388,27 +427,60 @@ const getStatusColor = (status) => {
   }
 };
 
-const SeatDetailModal = ({ seat, onClose, onUpdate, onReserve, onCancelReservation, users, filterStartTime, filterEndTime }) => {
-  const [showReserveForm, setShowReserveForm] = useState(false);
+const SeatDetailModal = ({ seat, onClose, onUpdate, onReserve, onUpdateReservation, onCancelReservation, onViewHistory, users, filterStartTime, filterEndTime }) => {
+  const [editingIndex, setEditingIndex] = useState(null); // null | 'new' | number
   const [reservationForm, setReservationForm] = useState({
     userId: '',
     startTime: '09:00',
     endTime: '17:00'
   });
+  const formUid = useId();
+  const memberSelectId = `${formUid}-member`;
+  const startInputId = `${formUid}-start`;
+  const endInputId = `${formUid}-end`;
+
+  useEffect(() => {
+    setEditingIndex(null);
+  }, [seat]);
 
   const occupant = seat.currentOccupant || { name: "Unknown", email: "N/A" };
   const isOccupied = seat.status === 'Occupied';
   const isMaintenance = seat.status === 'Maintenance';
   const reservations = seat.reservations || [];
   const hasReservations = reservations.length > 0;
+  const showReserveForm = editingIndex !== null;
+
+  const openNewReservationForm = () => {
+    setReservationForm({ userId: '', startTime: '09:00', endTime: '17:00' });
+    setEditingIndex('new');
+  };
+
+  const openEditReservationForm = (res, index) => {
+    const resUser = res.userId || {};
+    setReservationForm({
+      userId: resUser._id || (typeof res.userId === 'string' ? res.userId : ''),
+      startTime: res.startTime || '09:00',
+      endTime: res.endTime || '17:00'
+    });
+    setEditingIndex(index);
+  };
 
   const handleReserveSubmit = (e) => {
     e.preventDefault();
-    onReserve(seat._id, {
-      userId: reservationForm.userId,
-      startTime: reservationForm.startTime,
-      endTime: reservationForm.endTime
-    });
+    if (typeof editingIndex === 'number') {
+      onUpdateReservation(seat._id, {
+        reservationIndex: editingIndex,
+        userId: reservationForm.userId,
+        startTime: reservationForm.startTime,
+        endTime: reservationForm.endTime
+      });
+    } else {
+      onReserve(seat._id, {
+        userId: reservationForm.userId,
+        startTime: reservationForm.startTime,
+        endTime: reservationForm.endTime
+      });
+    }
   };
 
   // Header color based on state
@@ -525,19 +597,37 @@ const SeatDetailModal = ({ seat, onClose, onUpdate, onReserve, onCancelReservati
                           )}
                         </div>
 
-                        {/* Cancel Button */}
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (confirm(`Cancel reservation for ${resUser.name || 'this user'} (${formatTimeRange12h(res.startTime, res.endTime)})?`)) {
-                              onCancelReservation(seat._id, index);
-                            }
-                          }}
-                          className="shrink-0 p-1.5 rounded-lg text-red-400 hover:text-red-600 hover:bg-red-50 transition"
-                          title="Cancel this reservation"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        {/* Edit & Cancel Buttons */}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {!isMaintenance && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openEditReservationForm(res, index);
+                              }}
+                              className="p-1.5 rounded-lg text-blue-500 hover:text-blue-700 hover:bg-blue-100 transition"
+                              title="Edit this reservation"
+                              aria-label={`Edit reservation for ${resUser.name || 'this user'}`}
+                            >
+                              <Edit2 size={14} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (confirm(`Cancel reservation for ${resUser.name || 'this user'} (${formatTimeRange12h(res.startTime, res.endTime)})?`)) {
+                                onCancelReservation(seat._id, index);
+                              }
+                            }}
+                            className="p-1.5 rounded-lg text-red-400 hover:text-red-600 hover:bg-red-50 transition"
+                            title="Cancel this reservation"
+                            aria-label={`Cancel reservation for ${resUser.name || 'this user'}`}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
@@ -545,17 +635,18 @@ const SeatDetailModal = ({ seat, onClose, onUpdate, onReserve, onCancelReservati
               </div>
             )}
 
-            {/* --- "Available" Message + Reserve Button (when not occupied or maintenance) --- */}
-            {!isOccupied && !isMaintenance && !showReserveForm && (
+            {/* --- "Available" Message + Reserve Button (when not maintenance) --- */}
+            {!isMaintenance && !showReserveForm && (
               <div className="flex flex-col gap-3 border-t pt-4">
-                {!hasReservations && (
+                {!isOccupied && !hasReservations && (
                   <div className="flex items-center gap-3 text-green-700 bg-green-50 p-3 rounded-xl border border-green-100 text-sm font-medium">
                     <AlertCircle size={20} className="shrink-0" />
                     <span>Ready to be assigned via QR Scan</span>
                   </div>
                 )}
                 <button
-                  onClick={() => setShowReserveForm(true)}
+                  type="button"
+                  onClick={openNewReservationForm}
                   className="w-full py-2.5 px-4 rounded-xl font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 transition-colors text-sm border border-blue-200 flex items-center justify-center gap-2"
                 >
                   <Plus size={16} />
@@ -564,19 +655,27 @@ const SeatDetailModal = ({ seat, onClose, onUpdate, onReserve, onCancelReservati
               </div>
             )}
 
-            {/* --- Reservation Form --- */}
-            {showReserveForm && !isOccupied && !isMaintenance && (
+            {/* --- Reservation Form (Add or Edit) --- */}
+            {showReserveForm && !isMaintenance && (
               <form onSubmit={handleReserveSubmit} className="border-t pt-4 space-y-3">
                 <div className="flex items-center justify-between">
-                  <label className="text-xs text-blue-600 uppercase font-bold">New Reservation</label>
-                  <button type="button" onClick={() => setShowReserveForm(false)} className="text-gray-400 hover:text-gray-600">
+                  <span className="text-xs text-blue-600 uppercase font-bold">
+                    {typeof editingIndex === 'number' ? 'Edit Reservation' : 'New Reservation'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingIndex(null)}
+                    aria-label="Close reservation form"
+                    className="text-gray-400 hover:text-gray-600"
+                  >
                     <X size={16} />
                   </button>
                 </div>
 
                 <div>
-                  <label className="text-xs text-gray-500 uppercase font-bold mb-1 block">Select Member</label>
+                  <label htmlFor={memberSelectId} className="text-xs text-gray-500 uppercase font-bold mb-1 block">Select Member</label>
                   <select
+                    id={memberSelectId}
                     required
                     value={reservationForm.userId}
                     onChange={(e) => setReservationForm({ ...reservationForm, userId: e.target.value })}
@@ -591,8 +690,9 @@ const SeatDetailModal = ({ seat, onClose, onUpdate, onReserve, onCancelReservati
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-xs text-gray-500 uppercase font-bold mb-1 block">Start Time</label>
+                    <label htmlFor={startInputId} className="text-xs text-gray-500 uppercase font-bold mb-1 block">Start Time</label>
                     <input
+                      id={startInputId}
                       type="time"
                       required
                       value={reservationForm.startTime}
@@ -601,8 +701,9 @@ const SeatDetailModal = ({ seat, onClose, onUpdate, onReserve, onCancelReservati
                     />
                   </div>
                   <div>
-                    <label className="text-xs text-gray-500 uppercase font-bold mb-1 block">End Time</label>
+                    <label htmlFor={endInputId} className="text-xs text-gray-500 uppercase font-bold mb-1 block">End Time</label>
                     <input
+                      id={endInputId}
                       type="time"
                       required
                       value={reservationForm.endTime}
@@ -623,7 +724,7 @@ const SeatDetailModal = ({ seat, onClose, onUpdate, onReserve, onCancelReservati
                 <div className="flex gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => setShowReserveForm(false)}
+                    onClick={() => setEditingIndex(null)}
                     className="flex-1 py-2 text-sm text-gray-500 font-medium hover:bg-gray-100 rounded-lg"
                   >
                     Cancel
@@ -632,7 +733,7 @@ const SeatDetailModal = ({ seat, onClose, onUpdate, onReserve, onCancelReservati
                     type="submit"
                     className="flex-[2] py-2 text-sm text-white font-bold bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm"
                   >
-                    Confirm Reservation
+                    {typeof editingIndex === 'number' ? 'Update Reservation' : 'Confirm Reservation'}
                   </button>
                 </div>
               </form>
@@ -653,6 +754,7 @@ const SeatDetailModal = ({ seat, onClose, onUpdate, onReserve, onCancelReservati
             {/* Force Vacate (Only if occupied - Admin/Owner override) */}
             {isOccupied && (
               <button
+                type="button"
                 onClick={() => {
                   if (confirm('Are you sure you want to force vacate this seat?')) {
                     onUpdate(seat._id, 'Available');
@@ -661,6 +763,17 @@ const SeatDetailModal = ({ seat, onClose, onUpdate, onReserve, onCancelReservati
                 className="w-full py-2 px-4 rounded-xl font-medium text-red-600 hover:bg-red-50 text-sm border border-transparent hover:border-red-100 transition-colors"
               >
                 Force Vacate Seat
+              </button>
+            )}
+
+            {onViewHistory && (
+              <button
+                type="button"
+                onClick={() => onViewHistory(seat.seatNumber)}
+                className="w-full py-2.5 px-4 rounded-xl font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 text-sm border border-indigo-200 flex items-center justify-center gap-2 transition-colors"
+              >
+                <History size={16} />
+                View Seat Occupancy History
               </button>
             )}
           </div>
