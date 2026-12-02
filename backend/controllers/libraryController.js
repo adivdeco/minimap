@@ -788,7 +788,9 @@ const getLibraryUsers = async (req, res) => {
         const { libraryId } = req.params;
 
         // Find the library
-        const library = await Library.findById(libraryId);
+        const library = await Library.findById(libraryId)
+            .select('ownerId plans libraryName timezone')
+            .lean();
         if (!library) {
             return res.status(404).json({ message: "Library not found" });
         }
@@ -819,7 +821,9 @@ const getLibraryUsers = async (req, res) => {
         }
 
         const subscriptions = await Subscription.find(subscriptionFilter)
-            .populate('userId', 'name email phone avatar createdAt');
+            .select('userId planId planName startDate expiryDate status pricePaid gracePeriodAllowed graceDaysAllowed graceDaysUsed graceStartDate accessMode shift dailyQuotaMinutes createdAt')
+            .populate('userId', 'name email phone avatar createdAt')
+            .lean();
 
         if (!subscriptions || subscriptions.length === 0) {
             return res.status(200).json({
@@ -844,21 +848,29 @@ const getLibraryUsers = async (req, res) => {
         // Filter out orphaned subscriptions (where userId is null due to deleted user)
         const validSubscriptions = subscriptions.filter(sub => sub.userId);
 
-        // Extract unique user IDs and apply search filter
-        let userIds = validSubscriptions.map(sub => sub.userId._id);
-
+        // Build unique userId map & apply search filter (O(1) Set lookup)
+        let matchingSubs = validSubscriptions;
         if (searchQuery) {
             const escapeRgx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             const searchFilter = new RegExp(escapeRgx(searchQuery), 'i');
-            const filteredSubs = validSubscriptions.filter(sub =>
+            matchingSubs = validSubscriptions.filter(sub =>
                 searchFilter.test(sub.userId.name) ||
-                searchFilter.test(sub.userId.email)
+                searchFilter.test(sub.userId.email) ||
+                (sub.userId.phone && searchFilter.test(sub.userId.phone))
             );
-            userIds = filteredSubs.map(sub => sub.userId._id);
         }
 
+        const uniqueUserIdMap = new Map();
+        for (const sub of matchingSubs) {
+            const uidStr = sub.userId._id.toString();
+            if (!uniqueUserIdMap.has(uidStr)) {
+                uniqueUserIdMap.set(uidStr, sub.userId._id);
+            }
+        }
+        const uniqueUserIds = Array.from(uniqueUserIdMap.values());
+
         // If search filtered everything out
-        if (userIds.length === 0 && searchQuery) {
+        if (uniqueUserIds.length === 0 && searchQuery) {
             return res.status(200).json({
                 message: "No users matching search found",
                 users: [],
@@ -878,45 +890,68 @@ const getLibraryUsers = async (req, res) => {
             });
         }
 
-        // Get each user's earliest subscription date in THIS library (actual library join date/time)
-        const joinDateAgg = await Subscription.aggregate([
-            {
-                $match: {
-                    libraryId: library._id,
-                    userId: { $in: userIds }
-                }
-            },
-            {
-                $group: {
-                    _id: '$userId',
-                    firstJoinedAt: { $min: { $ifNull: ['$startDate', '$createdAt'] } },
-                    firstSubCreatedAt: { $min: '$createdAt' }
-                }
-            }
-        ]);
+        // Compute library-specific join date; reuse already-fetched subs when statusFilter === 'all'
         const joinDateMap = new Map();
-        joinDateAgg.forEach(item => {
-            joinDateMap.set(item._id.toString(), item.firstSubCreatedAt || item.firstJoinedAt);
-        });
-
-        // Get attendance summary for each user
-        const attendanceData = await Attendance.aggregate([
-            {
-                $match: {
-                    userId: { $in: userIds },
-                    libraryId: library._id
-                }
-            },
-            {
-                $group: {
-                    _id: '$userId',
-                    totalSessions: { $sum: '$sessionCount' },
-                    totalMinutes: { $sum: '$totalDurationToday' },
-                    lastVisit: { $max: '$date' },
-                    firstVisit: { $min: '$date' }
+        const needsJoinAggregate = Boolean(statusFilter && statusFilter !== 'all');
+        if (!needsJoinAggregate) {
+            for (const sub of validSubscriptions) {
+                const uidStr = sub.userId._id.toString();
+                if (!uniqueUserIdMap.has(uidStr)) continue;
+                const candidate = sub.createdAt || sub.startDate;
+                const prev = joinDateMap.get(uidStr);
+                if (candidate && (!prev || new Date(candidate) < new Date(prev))) {
+                    joinDateMap.set(uidStr, candidate);
                 }
             }
+        }
+
+        // Today's service date midnight in UTC (matching entryController.getServiceDateMidnight)
+        const tz = library.timezone || 'Asia/Kolkata';
+        const now = new Date();
+        const localDateStr = now.toLocaleDateString('en-CA', { timeZone: tz });
+        const [ly, lm, ld] = localDateStr.split('-').map(Number);
+        const startOfToday = new Date(Date.UTC(ly, lm - 1, ld));
+        const endOfToday = new Date(startOfToday.getTime() + 24 * 60 * 60 * 1000);
+
+        const [joinDateAgg, attendanceData, todayRecords] = await Promise.all([
+            needsJoinAggregate
+                ? Subscription.aggregate([
+                    { $match: { libraryId: library._id, userId: { $in: uniqueUserIds } } },
+                    {
+                        $group: {
+                            _id: '$userId',
+                            firstJoinedAt: { $min: { $ifNull: ['$startDate', '$createdAt'] } },
+                            firstSubCreatedAt: { $min: '$createdAt' }
+                        }
+                    }
+                ])
+                : Promise.resolve(null),
+            Attendance.aggregate([
+                { $match: { userId: { $in: uniqueUserIds }, libraryId: library._id } },
+                {
+                    $group: {
+                        _id: '$userId',
+                        totalSessions: { $sum: '$sessionCount' },
+                        totalMinutes: { $sum: '$totalDurationToday' },
+                        lastVisit: { $max: '$date' },
+                        firstVisit: { $min: '$date' }
+                    }
+                }
+            ]),
+            Attendance.find({
+                libraryId: library._id,
+                userId: { $in: uniqueUserIds },
+                date: { $gte: startOfToday, $lt: endOfToday }
+            })
+                .select('userId sessionCount totalDurationToday sessions.checkOutTime sessions.scheduledEnd')
+                .lean()
         ]);
+
+        if (joinDateAgg) {
+            joinDateAgg.forEach(item => {
+                joinDateMap.set(item._id.toString(), item.firstSubCreatedAt || item.firstJoinedAt);
+            });
+        }
 
         // Convert to map for easy lookup
         const attendanceMap = new Map();
@@ -924,18 +959,6 @@ const getLibraryUsers = async (req, res) => {
             attendanceMap.set(record._id.toString(), record);
         });
 
-        // Get today's attendance records to determine real-time presence
-        const startOfToday = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
-        startOfToday.setHours(0, 0, 0, 0);
-        const endOfToday = new Date(startOfToday.getTime() + 24 * 60 * 60 * 1000);
-
-        const todayRecords = await Attendance.find({
-            libraryId: library._id,
-            userId: { $in: userIds },
-            date: { $gte: startOfToday, $lt: endOfToday }
-        });
-
-        const now = new Date();
         const todayAttendanceMap = new Map();
         todayRecords.forEach(record => {
             const hasOngoing = record.sessions && record.sessions.some(s => !s.checkOutTime && (!s.scheduledEnd || new Date(s.scheduledEnd) > now));
@@ -947,16 +970,13 @@ const getLibraryUsers = async (req, res) => {
             });
         });
 
-        // Prepare detailed user data
-        // Only process subs that match the search (if any)
-        const relevantSubs = validSubscriptions.filter(sub =>
-            userIds.some(uid => uid.toString() === sub.userId._id.toString())
-        );
+        // Pre-index library plans in O(1) Map
+        const planMap = new Map((library.plans || []).map(p => [p._id.toString(), p]));
 
         // Group subscriptions by user to avoid duplicates
         const userMap = new Map();
 
-        relevantSubs.forEach(sub => {
+        matchingSubs.forEach(sub => {
             const userIdStr = sub.userId._id.toString();
             const existingEntry = userMap.get(userIdStr);
 
@@ -974,7 +994,6 @@ const getLibraryUsers = async (req, res) => {
                 if (currentStatus === 'active' && existingStatus !== 'active') {
                     useThisSub = true;
                 } else if (currentStatus === existingStatus) {
-                    // If status is same, pick the one with later start date
                     if (new Date(sub.startDate) > new Date(existingEntry.subscription.startDate)) {
                         useThisSub = true;
                     }
@@ -991,7 +1010,7 @@ const getLibraryUsers = async (req, res) => {
                 const isPresent = todayInfo ? (todayInfo.isCurrentlyInside || todayInfo.attendedToday) : false;
                 const hasEverVisited = !!(attendance.lastVisit || (attendance.totalSessions && attendance.totalSessions > 0));
 
-                const planDetails = library.plans.find(p => p._id.toString() === sub.planId.toString());
+                const planDetails = sub.planId ? planMap.get(sub.planId.toString()) : null;
 
                 userMap.set(userIdStr, {
                     userId: sub.userId._id,
@@ -1094,7 +1113,9 @@ const getUserAnalytics = async (req, res) => {
         const { libraryId, userId } = req.params;
 
         // Verify library ownership
-        const library = await Library.findById(libraryId);
+        const library = await Library.findById(libraryId)
+            .select('ownerId plans')
+            .lean();
         if (!library) {
             return res.status(404).json({ message: "Library not found" });
         }
@@ -1106,18 +1127,22 @@ const getUserAnalytics = async (req, res) => {
             });
         }
 
-        // Fetch user data
-        const user = await User.findById(userId).select('-password');
+        const Subscription = require('../models/Subscription');
+        const Attendance = require('../models/Attendance');
+
+        // Fetch user, subscriptions, and attendance in parallel (lean for speed)
+        const [user, subscriptions, attendanceRecords] = await Promise.all([
+            User.findById(userId).select('name email phone avatar createdAt').lean(),
+            Subscription.find({ userId, libraryId }).sort({ createdAt: -1 }).lean(),
+            Attendance.find({ userId, libraryId })
+                .select('date sessionCount totalDurationToday sessions')
+                .sort({ date: -1 })
+                .lean()
+        ]);
+
         if (!user) {
             return res.status(404).json({ message: "User not found" });
         }
-
-        // Fetch subscription data
-        const Subscription = require('../models/Subscription');
-        const subscriptions = await Subscription.find({
-            userId,
-            libraryId
-        }).sort({ createdAt: -1 });
 
         if (!subscriptions || subscriptions.length === 0) {
             return res.status(404).json({
@@ -1130,18 +1155,6 @@ const getUserAnalytics = async (req, res) => {
         if (!currentSubscription) {
             currentSubscription = subscriptions[0]; // fallback to the most recent one
         }
-
-        // Fetch all attendance records for this user (closing any expired sessions first)
-        const Attendance = require('../models/Attendance');
-        const { closeExpiredAttendanceSessions } = require('./entryController');
-        if (typeof closeExpiredAttendanceSessions === 'function') {
-            await closeExpiredAttendanceSessions();
-        }
-
-        const attendanceRecords = await Attendance.find({
-            userId,
-            libraryId
-        }).sort({ date: -1 });
 
         // Calculate analytics
         const totalSessions = attendanceRecords.reduce((acc, record) => acc + record.sessionCount, 0);
@@ -1290,7 +1303,7 @@ const getUserAnalytics = async (req, res) => {
     }
 };
 
-// @desc    Get library statistics and insights
+// @desc    Get library statistics and insights (supports optional month & year for month-scoped charts)
 // @route   GET /api/library/:libraryId/statistics
 const getLibraryStatistics = async (req, res) => {
     try {
@@ -1298,7 +1311,9 @@ const getLibraryStatistics = async (req, res) => {
         const role = req.user.role;
         const { libraryId } = req.params;
 
-        const library = await Library.findById(libraryId);
+        const library = await Library.findById(libraryId)
+            .select('ownerId libraryName totalSeats rating timezone')
+            .lean();
         if (!library) {
             return res.status(404).json({ message: "Library not found" });
         }
@@ -1314,73 +1329,190 @@ const getLibraryStatistics = async (req, res) => {
         const Attendance = require('../models/Attendance');
         const Seat = require('../models/Seat');
 
-        // Get all subscriptions
-        const allSubscriptions = await Subscription.find({ libraryId });
+        const tz = library.timezone || 'Asia/Kolkata';
+        const now = new Date();
+        const localDateStr = now.toLocaleDateString('en-CA', { timeZone: tz });
+        const [curYear, curMonth, curDay] = localDateStr.split('-').map(Number);
 
-        // Get real-time occupancy
-        const occupiedSeats = await Seat.countDocuments({ libraryId, status: 'Occupied' });
+        const targetYear = parseInt(req.query.year, 10) || curYear;
+        const targetMonth = parseInt(req.query.month, 10) || curMonth;
+        if (targetMonth < 1 || targetMonth > 12 || targetYear < 2000 || targetYear > 2100) {
+            return res.status(400).json({ message: "Invalid month or year parameter" });
+        }
 
-        // Get today's attendance (Forced to Asia/Kolkata for consistency)
-        const today = new Date(new Date().toLocaleString("en-US", {timeZone: "Asia/Kolkata"}));
-        today.setHours(0, 0, 0, 0);
+        const monthPrefix = `${targetYear}-${String(targetMonth).padStart(2, '0')}`;
+        const curMonthPrefix = `${curYear}-${String(curMonth).padStart(2, '0')}`;
+        const isCurrentTargetMonth = targetYear === curYear && targetMonth === curMonth;
 
-        const todayAttendance = await Attendance.find({
-            libraryId,
-            date: today
-        });
+        const daysInMonth = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
+        const monthStartUTC = new Date(Date.UTC(targetYear, targetMonth - 1, 1, 0, 0, 0, 0));
+        const monthEndUTC = new Date(Date.UTC(targetYear, targetMonth - 1, daysInMonth, 23, 59, 59, 999));
+        const todayUTC = new Date(Date.UTC(curYear, curMonth - 1, curDay));
 
-        // Get last 30 days attendance
-        const last30Days = new Date();
-        last30Days.setDate(last30Days.getDate() - 30);
-        last30Days.setHours(0, 0, 0, 0);
+        const [allSubscriptions, occupiedSeats, monthAttendanceRecords, separateTodayAttendance] = await Promise.all([
+            Subscription.find({ libraryId })
+                .select('status expiryDate pricePaid startDate createdAt')
+                .lean(),
+            Seat.countDocuments({ libraryId, status: 'Occupied' }),
+            Attendance.find({
+                libraryId,
+                date: { $gte: monthStartUTC, $lte: monthEndUTC }
+            })
+                .select('date userId sessionCount totalDurationToday sessions.shiftCode sessions.shiftName sessions.accessMode sessions.checkInTime sessions.durationMinutes')
+                .lean(),
+            isCurrentTargetMonth
+                ? Promise.resolve(null)
+                : Attendance.find({ libraryId, date: todayUTC })
+                    .select('userId sessionCount')
+                    .lean()
+        ]);
 
-        const last30DaysAttendance = await Attendance.find({
-            libraryId,
-            date: { $gte: last30Days }
-        });
+        // 1. Complete (All-Time) Membership Status Distribution — checks expiryDate accurately
+        let activeSubscriptions = 0;
+        let expiredSubscriptions = 0;
+        let cancelledSubscriptions = 0;
+        let allTimeRevenue = 0;
+        let currentMonthRevenue = 0;
+        let selectedMonthRevenue = 0;
+        let selectedMonthSubscriptionsCount = 0;
 
-        // Calculate metrics
-        const activeSubscriptions = allSubscriptions.filter(s => s.status === 'active').length;
-        const expiredSubscriptions = allSubscriptions.filter(s => s.status === 'expired').length;
-        const cancelledSubscriptions = allSubscriptions.filter(s => s.status === 'cancelled').length;
+        const monthRevenueMap = new Map();
+        for (let d = 1; d <= daysInMonth; d++) {
+            const key = `${monthPrefix}-${String(d).padStart(2, '0')}`;
+            monthRevenueMap.set(key, 0);
+        }
 
-        // Calculate current month revenue (and all-time revenue)
-        const nowInKolkata = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
-        const startOfMonth = new Date(nowInKolkata.getFullYear(), nowInKolkata.getMonth(), 1, 0, 0, 0);
+        for (const sub of allSubscriptions) {
+            const price = Number(sub.pricePaid) || 0;
+            allTimeRevenue += price;
 
-        const currentMonthSubscriptions = allSubscriptions.filter(sub => {
-            const subDate = new Date(sub.startDate || sub.createdAt);
-            return subDate >= startOfMonth;
-        });
-        const currentMonthRevenue = currentMonthSubscriptions.reduce((acc, sub) => acc + (sub.pricePaid || 0), 0);
-        const allTimeRevenue = allSubscriptions.reduce((acc, sub) => acc + (sub.pricePaid || 0), 0);
-
-        const todayVisitors = new Set(todayAttendance.map(a => a.userId.toString())).size;
-        const todaySessions = todayAttendance.reduce((acc, record) => acc + record.sessionCount, 0);
-
-        const last30DaysUniqueUsers = new Set(last30DaysAttendance.map(a => a.userId.toString())).size;
-        const last30DaysSessions = last30DaysAttendance.reduce((acc, record) => acc + record.sessionCount, 0);
-        const last30DaysMinutes = last30DaysAttendance.reduce((acc, record) => acc + (record.totalDurationToday || 0), 0);
-
-        // Revenue trend - last 30 days
-        const revenueByDate = {};
-        allSubscriptions.forEach(sub => {
-            const date = new Date(sub.startDate);
-            date.setHours(0, 0, 0, 0);
-            const dateKey = date.toISOString().split('T')[0];
-
-            if (!revenueByDate[dateKey]) {
-                revenueByDate[dateKey] = 0;
+            if (sub.status === 'cancelled') {
+                cancelledSubscriptions += 1;
+            } else if (sub.status === 'active' && sub.expiryDate && new Date(sub.expiryDate) > now) {
+                activeSubscriptions += 1;
+            } else {
+                expiredSubscriptions += 1;
             }
-            revenueByDate[dateKey] += sub.pricePaid || 0;
-        });
 
-        // Get average rating
+            const subDateRaw = sub.startDate || sub.createdAt;
+            if (subDateRaw) {
+                const subDateKey = new Date(subDateRaw).toLocaleDateString('en-CA', { timeZone: tz });
+                if (subDateKey.startsWith(curMonthPrefix)) {
+                    currentMonthRevenue += price;
+                }
+                if (subDateKey.startsWith(monthPrefix)) {
+                    selectedMonthRevenue += price;
+                    selectedMonthSubscriptionsCount += 1;
+                    monthRevenueMap.set(subDateKey, (monthRevenueMap.get(subDateKey) || 0) + price);
+                }
+            }
+        }
+
+        const monthlyRevenueSeries = Array.from(monthRevenueMap.entries()).map(([date, revenue]) => ({
+            date,
+            day: date.slice(8, 10),
+            revenue
+        }));
+
+        // Preserve revenueByDate object for any consumers expecting it
+        const revenueByDate = {};
+        for (const [date, revenue] of monthRevenueMap.entries()) {
+            if (revenue > 0) revenueByDate[date] = revenue;
+        }
+
+        // 2. Selected Month Attendance Chart + Shift Breakdown (single pass over monthAttendanceRecords)
+        const dailyAttMap = new Map();
+        for (let d = 1; d <= daysInMonth; d++) {
+            const key = `${monthPrefix}-${String(d).padStart(2, '0')}`;
+            dailyAttMap.set(key, {
+                date: key,
+                totalSessions: 0, // Unique visitors for that day (kept name for compatibility)
+                totalCheckins: 0,
+                totalDurationMinutes: 0
+            });
+        }
+
+        const monthUniqueUsers = new Set();
+        let monthTotalCheckins = 0;
+        let monthTotalMinutes = 0;
+        let monthActiveDays = 0;
+
+        const shiftMap = new Map();
+        const getShiftBucket = (key, code, name) => {
+            if (!shiftMap.has(key)) {
+                shiftMap.set(key, {
+                    shiftCode: code,
+                    shift: name,
+                    usersSet: new Set(),
+                    visits: 0,
+                    studyMinutes: 0
+                });
+            }
+            return shiftMap.get(key);
+        };
+
+        for (const rec of monthAttendanceRecords) {
+            const dateKey = new Date(rec.date).toISOString().slice(0, 10);
+            const uidStr = rec.userId ? rec.userId.toString() : null;
+            const sessList = rec.sessions || [];
+            const dayVisits = rec.sessionCount || sessList.length || 0;
+            const dayMins = rec.totalDurationToday || 0;
+
+            if (uidStr) monthUniqueUsers.add(uidStr);
+            monthTotalCheckins += dayVisits;
+            monthTotalMinutes += dayMins;
+
+            const dayBucket = dailyAttMap.get(dateKey);
+            if (dayBucket) {
+                dayBucket.totalSessions += 1; // 1 Attendance doc = 1 unique visitor on that date
+                dayBucket.totalCheckins += dayVisits;
+                dayBucket.totalDurationMinutes += dayMins;
+            }
+
+            for (const sess of sessList) {
+                const key = sess.shiftCode || (sess.accessMode === 'DAILY_QUOTA' ? '__DAILY_QUOTA__' : '__UNASSIGNED__');
+                const code = sess.shiftCode || null;
+                const name = sess.shiftName || (sess.accessMode === 'DAILY_QUOTA' ? 'Daily Quota' : 'Unassigned');
+                const bucket = getShiftBucket(key, code, name);
+                if (uidStr) bucket.usersSet.add(uidStr);
+                if (sess.checkInTime) bucket.visits += 1;
+                if (sess.durationMinutes) bucket.studyMinutes += sess.durationMinutes;
+            }
+        }
+
+        const monthlyAttendanceChart = Array.from(dailyAttMap.values());
+        for (const d of monthlyAttendanceChart) {
+            if (d.totalSessions > 0) monthActiveDays += 1;
+        }
+
+        const monthlyShifts = Array.from(shiftMap.values())
+            .map(s => ({
+                shiftCode: s.shiftCode,
+                shift: s.shift,
+                visitors: s.usersSet.size,
+                visits: s.visits,
+                studyMinutes: s.studyMinutes
+            }))
+            .sort((a, b) => b.visitors - a.visitors || b.visits - a.visits);
+
+        // 3. Today's attendance (reused from monthAttendanceRecords when viewing current month)
+        const todayRecords = isCurrentTargetMonth
+            ? monthAttendanceRecords.filter(r => new Date(r.date).toISOString().slice(0, 10) === localDateStr)
+            : (separateTodayAttendance || []);
+
+        const todayVisitors = new Set(todayRecords.map(a => a.userId.toString())).size;
+        const todaySessions = todayRecords.reduce((acc, record) => acc + (record.sessionCount || 0), 0);
+
         const avgRating = library.rating?.averageRating || 0;
         const totalReviews = library.rating?.reviews?.length || 0;
 
         res.status(200).json({
             message: "Library statistics retrieved successfully",
+            period: {
+                month: targetMonth,
+                year: targetYear,
+                timezone: tz
+            },
             library: {
                 _id: library._id,
                 name: library.libraryName,
@@ -1399,11 +1531,13 @@ const getLibraryStatistics = async (req, res) => {
                     : '0%'
             },
             financialMetrics: {
-                totalRevenue: currentMonthRevenue,
+                totalRevenue: selectedMonthRevenue,
+                selectedMonthRevenue,
+                selectedMonthSubscriptionsCount,
                 currentMonthRevenue,
                 allTimeRevenue,
-                averageRevenuePerSubscription: currentMonthSubscriptions.length > 0
-                    ? Math.round((currentMonthRevenue / currentMonthSubscriptions.length) * 100) / 100
+                averageRevenuePerSubscription: selectedMonthSubscriptionsCount > 0
+                    ? Math.round((selectedMonthRevenue / selectedMonthSubscriptionsCount) * 100) / 100
                     : 0
             },
             attendanceMetrics: {
@@ -1411,23 +1545,17 @@ const getLibraryStatistics = async (req, res) => {
                     visitors: todayVisitors,
                     sessions: todaySessions
                 },
-                last30Days: {
-                    uniqueUsers: last30DaysUniqueUsers,
-                    totalSessions: last30DaysSessions,
-                    totalMinutesUsed: last30DaysMinutes,
-                    totalHoursUsed: Math.round((last30DaysMinutes / 60) * 100) / 100,
-                    averageSessionDuration: last30DaysSessions > 0
-                        ? Math.round((last30DaysMinutes / last30DaysSessions) * 100) / 100
-                        : 0
+                selectedMonth: {
+                    uniqueVisitors: monthUniqueUsers.size,
+                    totalSessions: monthTotalCheckins,
+                    totalMinutesUsed: monthTotalMinutes,
+                    activeDays: monthActiveDays
                 }
             },
-            revenueByDate: Object.entries(revenueByDate)
-                .sort(([dateA], [dateB]) => dateB.localeCompare(dateA))
-                .slice(0, 30)
-                .reduce((acc, [date, revenue]) => {
-                    acc[date] = revenue;
-                    return acc;
-                }, {})
+            monthlyRevenueSeries,
+            monthlyAttendanceChart,
+            monthlyShifts,
+            revenueByDate
         });
 
     } catch (error) {
@@ -1636,7 +1764,13 @@ const getLibraryAttendanceChart = async (req, res) => {
             return res.status(400).json({ message: "Month and year are required query parameters" });
         }
 
-        const library = await Library.findById(libraryId);
+        const monthNum = parseInt(month, 10);
+        const yearNum = parseInt(year, 10);
+        if (!monthNum || !yearNum || monthNum < 1 || monthNum > 12) {
+            return res.status(400).json({ message: "Valid month and year are required query parameters" });
+        }
+
+        const library = await Library.findById(libraryId).select('ownerId').lean();
         if (!library) {
             return res.status(404).json({ message: "Library not found" });
         }
@@ -1650,26 +1784,23 @@ const getLibraryAttendanceChart = async (req, res) => {
 
         const Attendance = require('../models/Attendance');
 
-        // Parse dates for the requested month
-        const startDate = new Date(parseInt(year), parseInt(month) - 1, 1);
-        startDate.setHours(0, 0, 0, 0);
-
-        const endDate = new Date(parseInt(year), parseInt(month), 0); // Last day of the month
-        endDate.setHours(23, 59, 59, 999);
+        // Attendance.date is stored as UTC midnight representing YYYY-MM-DD in library timezone
+        const daysInMonth = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
+        const startDate = new Date(Date.UTC(yearNum, monthNum - 1, 1, 0, 0, 0, 0));
+        const endDate = new Date(Date.UTC(yearNum, monthNum - 1, daysInMonth, 23, 59, 59, 999));
 
         // Fetch attendance records for this library within the date range
         const attendanceRecords = await Attendance.find({
             libraryId,
             date: { $gte: startDate, $lte: endDate }
-        });
+        }).select('date totalDurationToday').lean();
 
         // Initialize a map for all days in the month
-        const daysInMonth = endDate.getDate();
         const dailyDataMap = new Map();
+        const monthPrefix = `${yearNum}-${String(monthNum).padStart(2, '0')}`;
 
         for (let i = 1; i <= daysInMonth; i++) {
-            // Create a standardized date string (YYYY-MM-DD) for keys
-            const dateStr = new Date(parseInt(year), parseInt(month) - 1, i).toISOString().split('T')[0];
+            const dateStr = `${monthPrefix}-${String(i).padStart(2, '0')}`;
             dailyDataMap.set(dateStr, {
                 date: dateStr,
                 totalSessions: 0,

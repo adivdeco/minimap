@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useParams } from 'react-router-dom';
 import {
-  Users, CheckCircle, DollarSign, Activity, Clock, Calendar, Search,
-  Filter, ChevronLeft, ChevronRight, X, Download, MoreVertical,
+  Users, DollarSign, Clock, Calendar, Search,
+  Filter, ChevronLeft, ChevronRight, X, Download,
   ArrowUpRight, Plus, FileText, Gift, Edit2, Check,
-  Armchair, CheckCircle2, AlertCircle, Phone, Mail, ArrowRight, Trash2
+  Armchair, CheckCircle2, Phone, Mail, Trash2
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import { toast } from 'react-toastify';
@@ -150,6 +150,7 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
   const [totalPages, setTotalPages] = useState(1);
   const [limit] = useState(12);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [sortBy, setSortBy] = useState('createdAt');
   const [sortOrder, setSortOrder] = useState('desc');
@@ -210,6 +211,14 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
     }
   };
 
+  // Debounce search query to avoid spamming API on every keystroke
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   // 1. Fetch Users List
   const fetchLibraryUsers = async () => {
     if (!libraryId) return;
@@ -217,7 +226,7 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
     setError(null);
     try {
       const response = await axiosClient.get(`/library/${libraryId}/users`, {
-        params: { page, limit, search: searchQuery, status: statusFilter, sortBy, sortOrder }
+        params: { page, limit, search: debouncedSearch, status: statusFilter, sortBy, sortOrder }
       });
       setUsers(response.data.users || []);
       setSummary(response.data.summary);
@@ -229,7 +238,7 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
     }
   };
 
-  // 2. Fetch Dashboard Statistics
+  // 2. Fetch Dashboard Statistics (only once per library change)
   const fetchLibraryStatistics = async () => {
     if (!libraryId) return;
     try {
@@ -258,9 +267,14 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
   useEffect(() => {
     if (libraryId) {
       fetchLibraryUsers();
+    }
+  }, [libraryId, page, limit, debouncedSearch, statusFilter, sortBy, sortOrder]);
+
+  useEffect(() => {
+    if (libraryId) {
       fetchLibraryStatistics();
     }
-  }, [libraryId, page, limit, searchQuery, statusFilter, sortBy, sortOrder]);
+  }, [libraryId]);
 
   const handleExportCSV = () => {
     if (users.length > 0) {
@@ -274,11 +288,6 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
     return <div className="flex h-[50vh] items-center justify-center text-gray-500">No library selected.</div>;
   }
 
-  const containerVariants = {
-    hidden: { opacity: 0 },
-    visible: { opacity: 1, transition: { staggerChildren: 0.04 } }
-  };
-
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-[#070709] text-gray-900 dark:text-white transition-colors duration-300 relative pb-20">
       {/* Background Ambience */}
@@ -290,89 +299,59 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
       <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
 
         {/* --- HEADER & ACTIONS --- */}
-        <motion.header
-          initial={{ opacity: 0, y: -15 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="mb-8 flex flex-col md:flex-row md:items-center justify-between gap-4"
-        >
-          <div>
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 bg-gradient-to-br from-purple-600 to-indigo-600 rounded-2xl shadow-lg shadow-purple-500/20 text-white">
-                <Users className="w-5 h-5" />
-              </div>
-              <div>
-                <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">Members Console</h1>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                  Manage member attendance, seat history, and subscriptions
-                </p>
-              </div>
+        <header className="mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="p-3 bg-gradient-to-br from-purple-600 to-indigo-600 rounded-2xl shadow-lg shadow-purple-500/20 text-white">
+              <Users className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight">Members Console</h1>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                {statistics?.library?.name ? `${statistics.library.name} · ` : ''}Manage member attendance, seat history, and subscriptions
+              </p>
             </div>
           </div>
 
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={handleExportCSV}
-              className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-[#121215] border border-gray-200 dark:border-white/10 rounded-xl hover:bg-gray-50 dark:hover:bg-white/5 transition-all text-sm font-semibold shadow-sm"
+              className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-[#121215] border border-gray-200 dark:border-white/10 rounded-xl hover:bg-gray-50 dark:hover:bg-white/5 transition-all text-sm font-semibold shadow-xs"
             >
               <Download className="w-4 h-4 text-gray-500" /> Export CSV
             </button>
             <button
+              type="button"
               onClick={() => setShowAddModal(true)}
-              className="flex items-center gap-2 px-4 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl shadow-lg shadow-purple-500/25 transition-all text-sm font-semibold active:scale-95"
+              className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl shadow-lg shadow-purple-500/25 transition-all text-sm font-semibold active:scale-95"
             >
               <Plus className="w-4 h-4" /> Add Student
             </button>
           </div>
-        </motion.header>
+        </header>
 
-        {/* --- STATISTICS ROW --- */}
-        {statistics && (
-          <motion.div
-            variants={containerVariants}
-            initial="hidden"
-            animate="visible"
-            className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5 mb-8"
-          >
-            <StatCard
-              title="Total Members"
-              value={summary?.totalUsers || statistics.subscriptionMetrics?.totalSubscriptions || 0}
-              icon={<Users className="w-4 h-4 text-blue-500" />}
-              bg="bg-blue-50 dark:bg-blue-500/10"
-              border="border-blue-100 dark:border-blue-500/20"
-            />
-            <StatCard
-              title="Active Plans"
-              value={statistics.subscriptionMetrics?.activeSubscriptions || 0}
-              icon={<CheckCircle className="w-4 h-4 text-emerald-500" />}
-              bg="bg-emerald-50 dark:bg-emerald-500/10"
-              border="border-emerald-100 dark:border-emerald-500/20"
-            />
-            <StatCard
-              title="This Month's Revenue"
-              value={formatCurrency(statistics.financialMetrics?.currentMonthRevenue ?? statistics.financialMetrics?.totalRevenue ?? 0)}
-              icon={<DollarSign className="w-4 h-4 text-purple-500" />}
-              bg="bg-purple-50 dark:bg-purple-500/10"
-              border="border-purple-100 dark:border-purple-500/20"
-            />
-            <StatCard
-              title="Today's Visitors"
-              value={statistics.attendanceMetrics?.today?.visitors || 0}
-              icon={<Activity className="w-4 h-4 text-amber-500" />}
-              bg="bg-amber-50 dark:bg-amber-500/10"
-              border="border-amber-100 dark:border-amber-500/20"
-            />
-            <StatCard
-              title="30-Day Sessions"
-              value={statistics.attendanceMetrics?.last30Days?.totalSessions || 0}
-              icon={<Calendar className="w-4 h-4 text-pink-500" />}
-              bg="bg-pink-50 dark:bg-pink-500/10"
-              border="border-pink-100 dark:border-pink-500/20"
-            />
-          </motion.div>
-        )}
+        {/* --- SUMMARY KPI STRIP (Instant render, no blocking wait) --- */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
+          <StatCard
+            title="Total Members"
+            value={summary?.totalUsers ?? statistics?.subscriptionMetrics?.totalSubscriptions ?? (loading ? '—' : 0)}
+            subtitle={summary ? `${summary.activeSubscriptions || 0} active · ${summary.expiredSubscriptions || 0} expired` : 'Library subscribers'}
+            icon={<Users className="w-5 h-5 text-blue-600 dark:text-blue-400" />}
+            bg="bg-blue-50 dark:bg-blue-500/10"
+            border="border-blue-100 dark:border-blue-500/20"
+          />
+          <StatCard
+            title="This Month's Revenue"
+            value={statistics ? formatCurrency(statistics.financialMetrics?.currentMonthRevenue ?? statistics.financialMetrics?.totalRevenue ?? 0) : '—'}
+            subtitle={statistics?.financialMetrics?.allTimeRevenue !== undefined ? `All-time: ${formatCurrency(statistics.financialMetrics.allTimeRevenue)}` : 'Current month collections'}
+            icon={<DollarSign className="w-5 h-5 text-purple-600 dark:text-purple-400" />}
+            bg="bg-purple-50 dark:bg-purple-500/10"
+            border="border-purple-100 dark:border-purple-500/20"
+          />
+        </div>
 
         {/* --- FILTERS & SEARCH --- */}
-        <div className="bg-white dark:bg-[#111114] p-3.5 rounded-2xl shadow-sm border border-gray-200/80 dark:border-white/10 mb-6 flex flex-col md:flex-row gap-3.5 justify-between sticky top-20 z-20 backdrop-blur-xl bg-opacity-90 dark:bg-opacity-90">
+        <div className="bg-white/90 dark:bg-[#111114]/90 p-3.5 rounded-2xl shadow-xs border border-gray-200/80 dark:border-white/10 mb-6 flex flex-col md:flex-row gap-3 justify-between sticky top-4 z-20 backdrop-blur-xl">
           <div className="relative w-full md:w-96 group">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 w-4 h-4 group-focus-within:text-purple-500 transition-colors" />
             <input
@@ -380,16 +359,27 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
               placeholder="Search member name, email or phone..."
               value={searchQuery}
               onChange={(e) => { setSearchQuery(e.target.value); setPage(1); }}
-              className="w-full pl-10 pr-4 py-2 bg-gray-50 dark:bg-white/5 border border-gray-200 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500/40 text-sm transition-all"
+              className="w-full pl-10 pr-9 py-2.5 bg-gray-50 dark:bg-white/5 border border-gray-200 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500/40 text-sm transition-all"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => { setSearchQuery(''); setPage(1); }}
+                aria-label="Clear search"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-white"
+              >
+                <X size={14} />
+              </button>
+            )}
           </div>
 
           <div className="flex gap-2.5 overflow-x-auto pb-1 md:pb-0 scrollbar-hide">
-            <div className="relative min-w-[130px]">
+            <div className="relative min-w-[140px]">
               <select
+                aria-label="Filter by plan status"
                 value={statusFilter}
                 onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
-                className="w-full appearance-none pl-3 pr-8 py-2 bg-gray-50 dark:bg-white/5 border border-gray-200 dark:border-white/10 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-purple-500/40 cursor-pointer"
+                className="w-full appearance-none pl-3.5 pr-8 py-2.5 bg-gray-50 dark:bg-white/5 border border-gray-200 dark:border-white/10 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-purple-500/40 cursor-pointer"
               >
                 <option value="all">All Plans</option>
                 <option value="active">Active Only</option>
@@ -399,15 +389,16 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
               <Filter className="absolute right-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400 pointer-events-none" />
             </div>
 
-            <div className="relative min-w-[160px]">
+            <div className="relative min-w-[165px]">
               <select
+                aria-label="Sort members"
                 value={`${sortBy}-${sortOrder}`}
                 onChange={(e) => {
                   const [f, o] = e.target.value.split('-');
                   setSortBy(f);
                   setSortOrder(o);
                 }}
-                className="w-full appearance-none pl-3 pr-8 py-2 bg-gray-50 dark:bg-white/5 border border-gray-200 dark:border-white/10 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-purple-500/40 cursor-pointer"
+                className="w-full appearance-none pl-3.5 pr-8 py-2.5 bg-gray-50 dark:bg-white/5 border border-gray-200 dark:border-white/10 rounded-xl text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-purple-500/40 cursor-pointer"
               >
                 <option value="createdAt-desc">Newest Joined</option>
                 <option value="createdAt-asc">Oldest Joined</option>
@@ -426,11 +417,11 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
         )}
 
         {/* --- USERS GRID --- */}
-        <motion.div variants={containerVariants} initial="hidden" animate="visible" className="min-h-[400px]">
+        <div className="min-h-[400px]">
           {loading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {[...Array(6)].map((_, i) => (
-                <div key={i} className="h-52 bg-white dark:bg-[#111114] border border-gray-200/70 dark:border-white/5 rounded-2xl p-5 animate-pulse flex flex-col justify-between">
+                <div key={i} className="h-48 bg-white dark:bg-[#111114] border border-gray-200/70 dark:border-white/5 rounded-2xl p-5 animate-pulse flex flex-col justify-between">
                   <div className="flex gap-3">
                     <div className="w-12 h-12 rounded-full bg-gray-200 dark:bg-white/10" />
                     <div className="flex-1 space-y-2">
@@ -438,8 +429,8 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
                       <div className="h-3 w-40 bg-gray-100 dark:bg-white/5 rounded" />
                     </div>
                   </div>
-                  <div className="h-10 bg-gray-100 dark:bg-white/5 rounded-xl" />
-                  <div className="h-8 bg-gray-100 dark:bg-white/5 rounded-xl" />
+                  <div className="h-14 bg-gray-100 dark:bg-white/5 rounded-xl" />
+                  <div className="h-6 bg-gray-100 dark:bg-white/5 rounded-xl" />
                 </div>
               ))}
             </div>
@@ -461,7 +452,7 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
               ))}
             </div>
           )}
-        </motion.div>
+        </div>
 
         {/* --- PAGINATION --- */}
         {users.length > 0 && totalPages > 1 && (
@@ -667,17 +658,23 @@ const LibraryUsersManagement = ({ libraryId: propLibraryId }) => {
 // COMPONENT: STAT CARD
 // ============================================
 
-const StatCard = ({ title, value, icon, bg, border }) => (
-  <motion.div
-    whileHover={{ y: -2 }}
-    className="bg-white dark:bg-[#111114] p-4 rounded-2xl border border-gray-200/80 dark:border-white/10 shadow-sm flex flex-col justify-between h-28 relative overflow-hidden"
-  >
-    <div className="flex justify-between items-start">
-      <span className="text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">{title}</span>
-      <div className={`p-2 rounded-xl border ${bg} ${border}`}>{icon}</div>
+const StatCard = ({ title, value, subtitle, icon, bg, border }) => (
+  <div className="bg-white dark:bg-[#111114] p-5 rounded-2xl border border-gray-200/80 dark:border-white/10 shadow-xs flex items-center justify-between gap-4 hover:border-purple-500/30 transition-colors">
+    <div className="min-w-0">
+      <span className="text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider block">
+        {title}
+      </span>
+      <span className="text-2xl font-black tracking-tight text-gray-900 dark:text-white mt-1 block truncate">
+        {value}
+      </span>
+      {subtitle && (
+        <span className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 block truncate">
+          {subtitle}
+        </span>
+      )}
     </div>
-    <span className="text-xl font-extrabold tracking-tight text-gray-900 dark:text-white mt-1">{value}</span>
-  </motion.div>
+    <div className={`p-3 rounded-2xl border shrink-0 ${bg} ${border}`}>{icon}</div>
+  </div>
 );
 
 // ============================================
@@ -741,11 +738,9 @@ const UserCard = ({ user, onClick, onRemove }) => {
   const presenceLabel = isPresent ? 'Present' : (hasEverVisited ? 'Absent' : 'No recent activity');
 
   return (
-    <motion.div
-      layout
+    <div
       onClick={onClick}
-      whileHover={{ y: -3 }}
-      className="group relative bg-white dark:bg-[#111114] border border-gray-200/80 dark:border-white/10 rounded-2xl p-5 cursor-pointer hover:border-purple-500/50 hover:shadow-xl hover:shadow-purple-500/5 transition-all active:scale-[0.99] flex flex-col justify-between h-full"
+      className="group relative bg-white dark:bg-[#111114] border border-gray-200/80 dark:border-white/10 rounded-2xl p-5 cursor-pointer hover:-translate-y-0.5 hover:border-purple-500/50 hover:shadow-xl hover:shadow-purple-500/5 transition-all active:scale-[0.99] flex flex-col justify-between h-full"
     >
       <div>
         {/* Top Header: Avatar + Identity + Presence Indicator */}
@@ -858,7 +853,7 @@ const UserCard = ({ user, onClick, onRemove }) => {
           </span>
         )}
       </div>
-    </motion.div>
+    </div>
   );
 };
 
