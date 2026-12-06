@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import SmartLibraryScanner from '../components/SmartLibraryScanner';
 import { getMyLibraries } from '../api/library';
+import { getLibrarySeats } from '../api/seat';
 import { getNotices } from '../api/notice';
 import axiosClient from '../api/axiosClient';
 import { toast } from 'react-toastify';
@@ -22,6 +23,7 @@ import { OwnerAttendanceChart } from '@/components/dashboard/OwnerAttendanceChar
 import { OwnerShiftChart } from '@/components/dashboard/OwnerShiftChart';
 
 const SeatManagement = lazy(() => import('../components/SeatManagement'));
+const UserSeatMap = lazy(() => import('../components/UserSeatMap'));
 
 // --- Animations ---
 const containerVariants = {
@@ -93,6 +95,16 @@ const Home = () => {
         },
         enabled: isLibraryOwner,
         staleTime: 5 * 60 * 1000
+    });
+
+    const { data: seats = [], isLoading: loadingSeats } = useQuery({
+        queryKey: ['librarySeats', libraryId],
+        queryFn: async () => {
+            if (!libraryId) return [];
+            return await getLibrarySeats(libraryId);
+        },
+        enabled: !!libraryId && !isLibraryOwner,
+        staleTime: 5 * 60 * 1000 // Cache seats for 5 minutes to prevent unnecessary redraws
     });
 
     const activeOwnerLibrary =
@@ -455,6 +467,47 @@ const Home = () => {
                                     </button>
                                 </div>
                             )}
+                        </motion.div>
+                    )}
+
+                    {/* --- STUDENT / NORMAL USER LIVE FLOOR PLAN --- */}
+                    {!isLibraryOwner && libraryId && (
+                        <motion.div variants={itemVariants} className="mb-10 w-full space-y-6">
+                            <div>
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
+                                    <h3 className="text-2xl font-bold text-gray-900 dark:text-white">Live Floor Plan</h3>
+                                    <div className="flex items-center gap-3 text-sm text-gray-500 dark:text-gray-400">
+                                        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-gray-400 dark:bg-gray-600"></span> Occupied</span>
+                                        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-white border border-gray-300 dark:border-gray-600"></span> Available</span>
+                                        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-purple-600"></span> Yours</span>
+                                    </div>
+                                </div>
+
+                                <div className="bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-3xl p-1 overflow-hidden shadow-xl dark:shadow-2xl dark:shadow-black/50">
+                                    {loadingSeats ? (
+                                        <div className="h-64 flex items-center justify-center text-gray-400 animate-pulse">
+                                            Loading Layout...
+                                        </div>
+                                    ) : (
+                                        <div className="bg-gray-100 dark:bg-[#1a1a20] rounded-[20px] overflow-hidden">
+                                            <Suspense
+                                                fallback={
+                                                    <div className="h-64 flex items-center justify-center text-gray-400 animate-pulse">
+                                                        Loading Floor Plan...
+                                                    </div>
+                                                }
+                                            >
+                                                <UserSeatMap
+                                                    seats={seats}
+                                                    activeSeatId={activeSeat?.seatId}
+                                                    libraryId={libraryId}
+                                                    isOffline={subscription?.libraryId?.isActive === false}
+                                                />
+                                            </Suspense>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
                         </motion.div>
                     )}
 
