@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import Navbar from '../components/Navbar';
 import PlanManagement from '../components/PlanManagement';
 import UserSubscriptionManagement from '../components/UserSubscriptionManagement';
-import SeatManagement from '../components/SeatManagement';
+// import SeatManagement from '../components/SeatManagement';
 import NoticeManagement from '../components/NoticeManagement';
 import AdminAnalytics from '../components/dashboard/AdminAnalytics';
 import OccupancyWidget from '../components/dashboard/OccupancyWidget';
@@ -64,7 +64,7 @@ const LibraryAdminPanel = () => {
     const tabs = [
         { id: 'analytics', label: 'Analytics', icon: LayoutDashboard },
         { id: 'subscriptions', label: 'Users', icon: Users },
-        { id: 'seats', label: 'Seats', icon: Armchair },
+        // { id: 'seats', label: 'Seats', icon: Armchair },
         { id: 'plans', label: 'Plans', icon: DollarSign },
         { id: 'notices', label: 'Notices', icon: BellRing },
     ];
@@ -147,7 +147,7 @@ const LibraryAdminPanel = () => {
                         >
                             {activeTab === 'analytics' && <AdminAnalytics libraryId={libraryId} />}
                             {activeTab === 'subscriptions' && <UserSubscriptionManagement libraryId={libraryId} />}
-                            {activeTab === 'seats' && <SeatManagement libraryId={libraryId} allowLayoutEdit={false} />}
+                            {/* {activeTab === 'seats' && <SeatManagement libraryId={libraryId} allowLayoutEdit={false} />} */}
                             {activeTab === 'plans' && <PlanManagement libraryId={libraryId} />}
                             {activeTab === 'notices' && <NoticeManagement libraryId={libraryId} />}
                         </motion.div>

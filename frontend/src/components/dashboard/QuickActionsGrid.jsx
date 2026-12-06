@@ -32,11 +32,12 @@ const ActionCard = ({ icon, title, subtitle, onClick }) => (
 
 const QuickActionsGrid = ({ isAdmin, userRole, setShowAttendance }) => {
     const navigate = useNavigate();
+    const gridColsClass = isAdmin ? 'grid-cols-2 md:grid-cols-4' : 'grid-cols-2 md:grid-cols-3';
 
     return (
         <motion.div variants={itemVariants}>
             <h3 className="text-xl font-bold text-gray-900 dark:text-white mb-6">Quick Actions</h3>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            <div className={`grid ${gridColsClass} gap-4`}>
                 <ActionCard
                     icon={<LayoutDashboard size={24} className="text-blue-600 dark:text-blue-400" />}
                     title="All Libraries"

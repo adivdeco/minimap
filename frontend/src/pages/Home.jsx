@@ -1,17 +1,14 @@
-import { useState, useEffect } from 'react';
+import { useState, useId, lazy, Suspense } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { useAuth0 } from '@auth0/auth0-react';
 import { useNavigate } from 'react-router-dom';
 import SmartLibraryScanner from '../components/SmartLibraryScanner';
-import CountdownTimer from '../components/CountdownTimer';
-import UserSeatMap from '../components/UserSeatMap';
-import { getLibrarySeats } from '../api/seat';
+import { getMyLibraries } from '../api/library';
 import { getNotices } from '../api/notice';
 import axiosClient from '../api/axiosClient';
 import { toast } from 'react-toastify';
 import { useQuery } from '@tanstack/react-query';
 import {
-    Library, CalendarDays, Sun, Moon, X, ChevronRight, Users, Bell, Heart, Sparkles, Code2
+    Library, CalendarDays, Sun, Moon, X, ChevronRight, Users, Bell, Heart, Sparkles, Code2, Settings, MapPin
 } from 'lucide-react';
 import DashboardHeader from '../components/dashboard/DashboardHeader';
 import ActiveSessionCard from '../components/dashboard/ActiveSessionCard';
@@ -23,6 +20,8 @@ import AttendanceCalendar from '../components/AttendanceCalendar';
 import NoticeBoard from '../components/NoticeBoard';
 import { OwnerAttendanceChart } from '@/components/dashboard/OwnerAttendanceChart';
 import { OwnerShiftChart } from '@/components/dashboard/OwnerShiftChart';
+
+const SeatManagement = lazy(() => import('../components/SeatManagement'));
 
 // --- Animations ---
 const containerVariants = {
@@ -44,14 +43,15 @@ const itemVariants = {
 
 const Home = () => {
     const { theme, toggleTheme } = useTheme();
-    const { user, logout, checkAuth } = useAuth();
-    const { logout: auth0Logout } = useAuth0();
+    const { user, checkAuth } = useAuth();
     const navigate = useNavigate();
 
     const [showScanner, setShowScanner] = useState(false);
     const [showAttendance, setShowAttendance] = useState(false);
     const [showNotices, setShowNotices] = useState(false);
     const [checkingOut, setCheckingOut] = useState(false);
+    const [selectedOwnerLibraryId, setSelectedOwnerLibraryId] = useState('');
+    const ownerBranchSelectId = useId();
 
     // Data Extraction
     const activeSeat = user?.studentDetails?.assignedSeat;
@@ -81,18 +81,25 @@ const Home = () => {
 
     const hasSubscription = !!subscription && subscription.status === 'active';
     const isAdmin = user?.role === 'admin' || user?.role === 'co-admin';
+    const isLibraryOwner = userRole === 'library_owner';
 
     // --- Effects & Queries ---
 
-    const { data: seats = [], isLoading: loadingSeats } = useQuery({
-        queryKey: ['librarySeats', libraryId],
+    const { data: ownerLibraries = [], isLoading: loadingOwnerLibraries } = useQuery({
+        queryKey: ['myLibraries', user?._id],
         queryFn: async () => {
-            if (!libraryId) return [];
-            return await getLibrarySeats(libraryId);
+            const res = await getMyLibraries();
+            return res?.libraries || [];
         },
-        enabled: !!libraryId,
-        staleTime: 5 * 60 * 1000 // Cache seats for 5 minutes to prevent unnecessary redraws
+        enabled: isLibraryOwner,
+        staleTime: 5 * 60 * 1000
     });
+
+    const activeOwnerLibrary =
+        ownerLibraries.find((lib) => lib._id === selectedOwnerLibraryId) ||
+        ownerLibraries[0] ||
+        null;
+    const activeOwnerLibraryId = activeOwnerLibrary?._id || libraryId || null;
 
     const { data: unreadNoticesCount = 0 } = useQuery({
         queryKey: ['unreadNotices', libraryId],
@@ -106,12 +113,6 @@ const Home = () => {
     });
 
     // --- Handlers ---
-
-    const handleLogout = () => {
-        logout();
-        auth0Logout({ logoutParams: { returnTo: window.location.origin + '/login' } });
-        // Navigate is technically redundant here due to Auth0 redirect, but kept for safety
-    };
 
     const handleCheckOut = async () => {
         if (!window.confirm("Are you sure you want to check out and release your seat?")) return;
@@ -232,11 +233,15 @@ const Home = () => {
                                         </div>
                                     )}
                                     <div className="flex flex-col items-start leading-none gap-1">
-                                        <span className="text-sm font-medium text-gray-500 group-hover:text-200 transition-colors">
+                                        <span className="text-sm font-medium text-gray-700 dark:text-gray-200 transition-colors">
                                             {user?.name?.split(' ')[0]}
                                         </span>
-                                        <span className="text-[10px] text-gray-500 uppercase tracking-wider font-bold">
-                                            {user?.role === 'student' ? 'Member' : user?.role}
+                                        <span className="text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wider font-bold">
+                                            {user?.role === 'library_owner'
+                                                ? 'Library Owner'
+                                                : user?.role === 'student' || user?.role === 'User'
+                                                    ? 'Member'
+                                                    : user?.role}
                                         </span>
                                     </div>
                                 </button>
@@ -314,80 +319,144 @@ const Home = () => {
                         </motion.div>
                     )}
 
-                    {/* --- MASTER DASHBOARD GRID --- */}
-                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-10">
+                    {/* --- MASTER DASHBOARD GRID (Normal users always; owners when they also have a personal session/plan) --- */}
+                    {(!isLibraryOwner || hasSubscription || activeSeat) && (
+                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-10">
 
-                        {/* 1. MAIN STATUS CARD (Spans 2 columns) */}
-                        <ActiveSessionCard
-                            activeSeat={activeSeat}
-                            libraryName={libraryName}
-                            libraryAddress={libraryAddress}
-                            checkingOut={checkingOut}
-                            handleCheckOut={handleCheckOut}
-                            setShowScanner={setShowScanner}
-                        />
+                            {/* 1. MAIN STATUS CARD (Spans 2 columns) */}
+                            <ActiveSessionCard
+                                activeSeat={activeSeat}
+                                libraryName={libraryName}
+                                libraryAddress={libraryAddress}
+                                checkingOut={checkingOut}
+                                handleCheckOut={handleCheckOut}
+                                setShowScanner={setShowScanner}
+                            />
 
-                        {/* 2. SUBSCRIPTION INFO (Side Card) */}
-                        <SubscriptionStatusCard
-                            planName={planName}
-                            hasSubscription={hasSubscription}
-                            pricePaid={pricePaid}
-                            daysLeft={daysLeft}
-                            progressPercentage={progressPercentage}
-                            totalDuration={totalDuration}
-                            expiryDate={expiryDate}
-                        />
-                    </div>
-
-                    {/* --- FLOOR PLAN SECTION --- */}
-                    {libraryId && (
-                        <motion.div variants={itemVariants} className="mb-10 w-full space-y-6">
-
-                            <div>
-                                <div className="flex items-center justify-between mb-6">
-                                    <h3 className="text-2xl font-bold text-gray-900 dark:text-white">Live Floor Plan</h3>
-                                    <div className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
-                                        <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-gray-400 dark:bg-gray-600"></span> Occupied</span>
-                                        <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-white border border-gray-300 dark:border-gray-600"></span> Available</span>
-                                        <span className="flex items-center gap-1"><span className="w-3 h-3 rounded bg-purple-600"></span> Yours</span>
-                                    </div>
-                                </div>
-
-                                <div className="bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-3xl p-1 overflow-hidden shadow-xl dark:shadow-2xl dark:shadow-black/50">
-                                    {loadingSeats ? (
-                                        <div className="h-64 flex items-center justify-center text-gray-400 animate-pulse">
-                                            Loading Layout...
-                                        </div>
-                                    ) : (
-                                        <div className="bg-gray-100 dark:bg-[#1a1a20] rounded-[20px] overflow-hidden">
-                                            <UserSeatMap
-                                                seats={seats}
-                                                activeSeatId={activeSeat?.seatId}
-                                                libraryId={libraryId}
-                                                isOffline={subscription?.libraryId?.isActive === false}
-                                            />
-                                        </div>
-                                    )}
-                                </div>
-                            </div>
-                        </motion.div>
+                            {/* 2. SUBSCRIPTION INFO (Side Card) */}
+                            <SubscriptionStatusCard
+                                planName={planName || 'Subscription'}
+                                hasSubscription={hasSubscription}
+                                pricePaid={pricePaid}
+                                daysLeft={daysLeft}
+                                progressPercentage={progressPercentage}
+                                totalDuration={totalDuration}
+                                expiryDate={expiryDate}
+                            />
+                        </div>
                     )}
 
-                    {/* Attendance Dashboards for Owner */}
-                    {
-                        userRole === "library_owner" && (
-                            <div className="">
-                                <OwnerAttendanceChart libraryId={libraryId} />
-                            </div>
-                        )
-                    }
-                    {
-                        userRole === "library_owner" && (
-                            <div className="mt-3 mb-3">
-                                <OwnerShiftChart libraryId={libraryId} />
-                            </div>
-                        )
-                    }
+                    {/* --- OWNER LIVE SEAT MAP & ANALYTICS (Only for library_owner) --- */}
+                    {isLibraryOwner && (
+                        <motion.div variants={itemVariants} className="mb-10 w-full space-y-6">
+                            {loadingOwnerLibraries ? (
+                                <div className="h-48 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-3xl flex items-center justify-center text-gray-400 animate-pulse">
+                                    Loading Library Workspace...
+                                </div>
+                            ) : activeOwnerLibraryId ? (
+                                <>
+                                    {/* Owner Branch Control Bar */}
+                                    <div className="bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-3xl p-5 sm:p-6 shadow-xl dark:shadow-none flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                                        <div className="space-y-1.5">
+                                            <div className="flex flex-wrap items-center gap-2.5">
+                                                <h2 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white tracking-tight">
+                                                    {activeOwnerLibrary?.libraryName || 'Your Library'}
+                                                </h2>
+                                                {activeOwnerLibrary && (
+                                                    <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${activeOwnerLibrary.isActive !== false
+                                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/25'
+                                                        : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/25'
+                                                        }`}
+                                                    >
+                                                        <span className={`w-1.5 h-1.5 rounded-full ${activeOwnerLibrary.isActive !== false ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                                                        {activeOwnerLibrary.isActive !== false ? 'Online' : 'Offline'}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            {activeOwnerLibrary?.location?.address?.city && (
+                                                <p className="text-sm text-gray-500 dark:text-gray-400 flex items-center gap-1.5">
+                                                    <MapPin size={14} className="text-purple-500 shrink-0" />
+                                                    {[activeOwnerLibrary.location.address.street, activeOwnerLibrary.location.address.city, activeOwnerLibrary.location.address.state].filter(Boolean).join(', ')}
+                                                </p>
+                                            )}
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center gap-3">
+                                            {ownerLibraries.length > 1 && (
+                                                <div className="flex items-center gap-2">
+                                                    <label
+                                                        htmlFor={ownerBranchSelectId}
+                                                        className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400"
+                                                    >
+                                                        Branch
+                                                    </label>
+                                                    <select
+                                                        id={ownerBranchSelectId}
+                                                        name="ownerLibraryId"
+                                                        value={activeOwnerLibraryId}
+                                                        onChange={(e) => setSelectedOwnerLibraryId(e.target.value)}
+                                                        className="min-h-[42px] px-3.5 py-2 rounded-xl bg-gray-50 dark:bg-white/5 border border-gray-300 dark:border-white/15 text-sm font-medium text-gray-900 dark:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-500"
+                                                    >
+                                                        {ownerLibraries.map((lib) => (
+                                                            <option key={lib._id} value={lib._id}>
+                                                                {lib.libraryName}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                            )}
+
+                                            <button
+                                                type="button"
+                                                onClick={() => navigate(`/library/${activeOwnerLibraryId}/admin`)}
+                                                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-sm font-semibold transition-colors shadow-sm"
+                                            >
+                                                <Settings size={16} />
+                                                Admin Panel
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <Suspense
+                                        fallback={
+                                            <div className="h-64 bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-3xl flex items-center justify-center text-gray-400 animate-pulse">
+                                                Loading Seat Management...
+                                            </div>
+                                        }
+                                    >
+                                        <SeatManagement
+                                            libraryId={activeOwnerLibraryId}
+                                            userRole={userRole}
+                                            isOwner={true}
+                                            allowLayoutEdit={true}
+                                        />
+                                    </Suspense>
+
+                                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+                                        <OwnerAttendanceChart libraryId={activeOwnerLibraryId} />
+                                        <OwnerShiftChart libraryId={activeOwnerLibraryId} />
+                                    </div>
+                                </>
+                            ) : (
+                                <div className="bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-3xl p-8 text-center shadow-xl dark:shadow-none">
+                                    <Library className="mx-auto mb-3 text-purple-500" size={32} />
+                                    <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-1">
+                                        No Library Assigned Yet
+                                    </h3>
+                                    <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+                                        Open My Libraries to view or manage your branches once assigned.
+                                    </p>
+                                    <button
+                                        type="button"
+                                        onClick={() => navigate('/my-libraries')}
+                                        className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-sm font-semibold transition-colors"
+                                    >
+                                        Go to My Libraries
+                                    </button>
+                                </div>
+                            )}
+                        </motion.div>
+                    )}
 
                     {/* --- QUICK ACTIONS --- */}
                     <QuickActionsGrid

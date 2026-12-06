@@ -27,7 +27,7 @@ const SubscriptionStatusCard = ({
         <motion.div variants={itemVariants} className="bg-white dark:bg-[#0F0F12] border border-gray-200 dark:border-white/10 rounded-3xl p-6 flex flex-col shadow-xl dark:shadow-none">
             <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-6 flex items-center gap-2">
                 <CreditCard size={18} className="text-purple-600 dark:text-purple-400" />
-                {planName}
+                {planName || 'Subscription'}
             </h3>
 
             {hasSubscription ? (
