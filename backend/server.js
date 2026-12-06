@@ -20,14 +20,12 @@ const questionRoutes = require('./routes/questionRoutes');
 const quizProgressRoutes = require('./routes/quizProgressRoutes');
 const floorElementRoutes = require('./routes/floorElementRoutes');
 
-// Connect to database
+// Connect to database, then seed config and start cron jobs
 connectDB().then(() => {
     const seedSystemConfig = require('./utils/configSeeder');
     seedSystemConfig();
+    initScheduler();
 });
-
-// Initialize Cron Jobs
-initScheduler();
 
 const app = express();
 app.set("trust proxy", 1);
@@ -73,6 +71,14 @@ app.get('/', (req, res) => {
     res.send('✅ JWT Server is running or server is live');
 });
 
+// Lightweight health checks (bypass DB/rate-limit middleware so Render probes always succeed immediately)
+app.get('/health', (req, res) => {
+    res.status(200).json({ status: 'ok', message: 'Server is running' });
+});
+app.get('/api/health', (req, res) => {
+    res.status(200).json({ status: 'ok', message: 'Server is running' });
+});
+
 // Apply API tracker first, then blacklist, then rate limiting, then routes
 app.use('/api', apiTracker);
 app.use('/api', ipBlacklist);
@@ -91,11 +97,6 @@ app.use('/api/quiz-progress', quizProgressRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/floor-elements', floorElementRoutes);
 
-// Health check
-app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', message: 'Server is running' });
-});
-
 // Error handling middleware
 app.use((err, req, res, next) => {
     console.error(err.stack);
@@ -104,6 +105,6 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on port ${PORT}`);
 });
