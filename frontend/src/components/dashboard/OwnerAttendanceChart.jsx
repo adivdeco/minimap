@@ -106,10 +106,6 @@ export function OwnerAttendanceChart({ libraryId }) {
     fetchDetails();
   }, [libraryId, selectedDayObj]);
 
-  const totalSessions = React.useMemo(() => {
-    return chartData.reduce((acc, curr) => acc + curr.sessions, 0)
-  }, [chartData])
-
   const handlePrevMonth = () => {
     if (currentMonth === 1) {
       setCurrentMonth(12)
@@ -144,46 +140,34 @@ export function OwnerAttendanceChart({ libraryId }) {
 
   return (
     <Card className="py-0 border-slate-200 dark:border-white/[0.05]  shadow-xl shadow-slate-200/50 dark:shadow-none overflow-hidden group transition-all">
-      <CardHeader className="flex flex-col items-stretch border-b border-slate-100 dark:border-white/5 p-0 sm:flex-row">
-        <div className="flex flex-1 flex-col justify-center gap-1 px-4 pt-4 pb-0 sm:px-6 sm:py-0">
-          <div className="flex justify-between items-center w-full">
-            <div>
-              <CardTitle className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">Visitors</CardTitle>
-              <CardDescription className="hidden sm:block text-slate-500 dark:text-slate-400">
-                Number of people visiting per day
-              </CardDescription>
-            </div>
-            
-            <div className="flex items-center space-x-1 sm:space-x-2 bg-slate-100 dark:bg-slate-800 rounded-full p-1 mt-0">
-              <button 
-                onClick={handlePrevMonth}
-                className="p-1 sm:p-1.5 rounded-full hover:bg-white dark:hover:bg-slate-700 transition-colors"
-                aria-label="Previous Month"
-              >
-                <ChevronLeft className="w-4 h-4 text-slate-600 dark:text-slate-300" />
-              </button>
-              <span className="text-[11px] sm:text-sm font-medium w-16 sm:w-28 text-center text-slate-700 dark:text-slate-200 uppercase sm:capitalize">
-                {new Date(currentYear, currentMonth - 1, 1).toLocaleDateString("en-US", { month: "short", year: "2-digit" })}
-              </span>
-              <button 
-                onClick={handleNextMonth}
-                disabled={isFutureMonth}
-                className={`p-1 sm:p-1.5 rounded-full transition-colors ${isFutureMonth ? 'opacity-50 cursor-not-allowed' : 'hover:bg-white dark:hover:bg-slate-700'}`}
-                aria-label="Next Month"
-              >
-                <ChevronRight className="w-4 h-4 text-slate-600 dark:text-slate-300" />
-              </button>
-            </div>
+      <CardHeader className="flex flex-col items-stretch border-b border-slate-100 dark:border-white/5 px-4 py-4 sm:px-6 sm:py-5">
+        <div className="flex justify-between items-center w-full gap-3">
+          <div>
+            <CardTitle className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">Visitors</CardTitle>
+            <CardDescription className="hidden sm:block text-slate-500 dark:text-slate-400">
+              Number of people visiting per day
+            </CardDescription>
           </div>
-        </div>
-        <div className="flex">
-          <div className="relative z-30 flex flex-1 items-center justify-between sm:justify-center sm:flex-col gap-1 border-t border-slate-100 dark:border-white/5 px-4 py-1 sm:px-8 sm:py-6 sm:border-t-0 sm:border-l">
-            <span className="text-[10px] sm:text-xs text-slate-500 dark:text-slate-400 uppercase tracking-widest font-bold">
-              Total Focus
+
+          <div className="flex items-center space-x-1 sm:space-x-2 bg-slate-100 dark:bg-slate-800 rounded-full p-1 mt-0">
+            <button
+              onClick={handlePrevMonth}
+              className="p-1 sm:p-1.5 rounded-full hover:bg-white dark:hover:bg-slate-700 transition-colors"
+              aria-label="Previous Month"
+            >
+              <ChevronLeft className="w-4 h-4 text-slate-600 dark:text-slate-300" />
+            </button>
+            <span className="text-[11px] sm:text-sm font-medium w-16 sm:w-28 text-center text-slate-700 dark:text-slate-200 uppercase sm:capitalize">
+              {new Date(currentYear, currentMonth - 1, 1).toLocaleDateString("en-US", { month: "short", year: "2-digit" })}
             </span>
-            <span className="text-xl sm:text-3xl leading-none font-bold text-indigo-500 dark:text-indigo-400">
-              {loading ? "..." : totalSessions}
-            </span>
+            <button
+              onClick={handleNextMonth}
+              disabled={isFutureMonth}
+              className={`p-1 sm:p-1.5 rounded-full transition-colors ${isFutureMonth ? 'opacity-50 cursor-not-allowed' : 'hover:bg-white dark:hover:bg-slate-700'}`}
+              aria-label="Next Month"
+            >
+              <ChevronRight className="w-4 h-4 text-slate-600 dark:text-slate-300" />
+            </button>
           </div>
         </div>
       </CardHeader>
@@ -227,7 +211,8 @@ export function OwnerAttendanceChart({ libraryId }) {
                     tickLine={false}
                     axisLine={false}
                     tickMargin={8}
-                    tickFormatter={(value) => `${value}`}
+                    allowDecimals={false}
+                    tickFormatter={(value) => `${Math.round(value)}`}
                     stroke="currentColor"
                     className="text-xs text-slate-500 dark:text-slate-400"
                     />

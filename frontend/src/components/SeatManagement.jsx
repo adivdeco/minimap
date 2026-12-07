@@ -154,34 +154,34 @@ const SeatManagement = ({ libraryId, userRole, isOwner, allowLayoutEdit = true }
     : seats.filter(s => s.category === filter);
 
   return (
-    <div className="bg-white dark:bg-[#0F0F12] rounded-3xl p-4 sm:p-6 border border-gray-200 dark:border-white/10 shadow-xl dark:shadow-none">
+    <div className="bg-white dark:bg-[#0F0F12] rounded-3xl p-3 sm:p-6 border border-gray-200 dark:border-white/10 shadow-xl dark:shadow-none">
 
       {/* --- HEADER & STATS --- */}
-      <div className="mb-8">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-4">
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-white">Live Seat Monitor</h1>
+      <div className="mb-4 sm:mb-8">
+        <div className="flex flex-nowrap justify-between items-center mb-3 sm:mb-6 gap-2 sm:gap-4">
+          <h1 className="text-sm sm:text-2xl font-bold text-gray-900 dark:text-white truncate min-w-0">Live Seat Monitor</h1>
 
-          <div className="flex flex-wrap gap-2.5 sm:gap-3 items-center">
+          <div className="flex flex-nowrap gap-1 sm:gap-3 items-center shrink-0">
 
             {/* View Toggles */}
-            <div className="bg-gray-100 dark:bg-white/5 p-1 rounded-lg border border-gray-200 dark:border-white/10 flex shadow-sm">
+            <div className="bg-gray-100 dark:bg-white/5 p-0.5 sm:p-1 rounded-lg border border-gray-200 dark:border-white/10 flex shadow-sm">
               <button
                 type="button"
                 onClick={() => setViewMode('canvas')}
-                className={`p-2 rounded-md transition ${viewMode === 'canvas' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white'}`}
+                className={`p-1 sm:p-2 rounded-md transition ${viewMode === 'canvas' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white'}`}
                 title="Layout View"
                 disabled={isEditMode}
               >
-                <Map size={18} />
+                <Map className="w-3.5 h-3.5 sm:w-[18px] sm:h-[18px]" />
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode('grid')}
-                className={`p-2 rounded-md transition ${viewMode === 'grid' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white'}`}
+                className={`p-1 sm:p-2 rounded-md transition ${viewMode === 'grid' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white'}`}
                 title="Grid View"
                 disabled={isEditMode}
               >
-                <LayoutGrid size={18} />
+                <LayoutGrid className="w-3.5 h-3.5 sm:w-[18px] sm:h-[18px]" />
               </button>
             </div>
 
@@ -189,35 +189,39 @@ const SeatManagement = ({ libraryId, userRole, isOwner, allowLayoutEdit = true }
               type="button"
               onClick={() => setHistoryModalState({ open: true, seatNumber: '' })}
               disabled={isEditMode}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg font-semibold text-sm transition border ${isEditMode
+              className={`flex items-center gap-1 sm:gap-2 px-2 py-1 sm:px-3.5 sm:py-2 rounded-lg font-semibold text-[11px] sm:text-sm transition border ${isEditMode
                 ? 'bg-gray-100 dark:bg-white/5 text-gray-400 border-gray-200 dark:border-white/10 cursor-not-allowed'
                 : 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 shadow-sm'
               }`}
               title="View past seat occupancy by date"
             >
-              <History size={17} /> Seat History
+              <History className="w-3.5 h-3.5 sm:w-[17px] sm:h-[17px]" />
+              <span className="hidden sm:inline">Seat History</span>
+              <span className="sm:hidden">History</span>
             </button>
 
             <button
               type="button"
               onClick={fetchSeats}
               disabled={isEditMode}
-              className={`flex items-center gap-2 px-3.5 py-2 text-white rounded-lg text-sm font-semibold transition ${isEditMode ? 'bg-gray-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700'}`}
+              className={`flex items-center gap-1.5 sm:gap-2 p-1.5 sm:px-3.5 sm:py-2 text-white rounded-lg text-xs sm:text-sm font-semibold transition ${isEditMode ? 'bg-gray-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700'}`}
+              title="Refresh Seats"
             >
-              <RefreshCw size={17} /> Refresh
+              <RefreshCw className="w-3.5 h-3.5 sm:w-[17px] sm:h-[17px]" />
+              <span className="hidden sm:inline">Refresh</span>
             </button>
           </div>
         </div>
 
-        {/* Time Slot Quick Buttons (Always Visible) */}
-        <div className="mb-6">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mr-1">View Time:</span>
+        {/* Time Slot Quick Buttons (Single-row compact horizontal scroll on mobile, wrapped on desktop) */}
+        <div className="mb-3 sm:mb-6">
+          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto sm:flex-wrap pb-1 sm:pb-0">
+            <span className="hidden sm:inline text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mr-1 shrink-0">View Time:</span>
             {[
               { label: '6–11 AM', emoji: '🌅', start: '06:00', end: '11:00' },
-              { label: '11 AM–4 PM', emoji: '☀️', start: '11:00', end: '16:00' },
+              { label: '11–4 PM', emoji: '☀️', start: '11:00', end: '16:00' },
               { label: '4–9 PM', emoji: '🌇', start: '16:00', end: '21:00' },
-              { label: '9 PM–5 AM', emoji: '🌙', start: '21:00', end: '05:00' },
+              { label: '9–5 AM', emoji: '🌙', start: '21:00', end: '05:00' },
               { label: 'All Day', emoji: '📅', start: '00:00', end: '23:59' },
             ].map((slot) => {
               const isActive = filterStartTime === slot.start && filterEndTime === slot.end;
@@ -230,12 +234,12 @@ const SeatManagement = ({ libraryId, userRole, isOwner, allowLayoutEdit = true }
                     setFilterEndTime(slot.end);
                     setShowTimeFilter(false);
                   }}
-                  className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all border ${isActive
+                  className={`shrink-0 whitespace-nowrap px-2 py-1 sm:px-3 sm:py-1.5 rounded-lg text-[11px] sm:text-sm font-semibold transition-all border ${isActive
                     ? 'bg-indigo-600 text-white border-indigo-600 shadow-md shadow-indigo-500/20'
                     : 'bg-gray-50 dark:bg-white/5 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-white/10 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 hover:border-indigo-300 dark:hover:border-indigo-500/30 hover:text-indigo-700 dark:hover:text-indigo-300'
                     }`}
                 >
-                  <span className="mr-1">{slot.emoji}</span>
+                  <span className="hidden sm:inline mr-1">{slot.emoji}</span>
                   {slot.label}
                 </button>
               );
@@ -245,14 +249,14 @@ const SeatManagement = ({ libraryId, userRole, isOwner, allowLayoutEdit = true }
             <button
               type="button"
               onClick={() => setShowTimeFilter(prev => !prev)}
-              className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition border flex items-center gap-1.5 ${showTimeFilter
+              className={`shrink-0 whitespace-nowrap px-2 py-1 sm:px-3 sm:py-1.5 rounded-lg text-[11px] sm:text-sm font-medium transition border flex items-center gap-1 ${showTimeFilter
                 ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30'
                 : 'bg-gray-50 dark:bg-white/5 text-gray-500 dark:text-gray-300 border-gray-200 dark:border-white/10 hover:bg-gray-100 dark:hover:bg-white/10'
                 }`}
             >
-              <Clock size={14} />
+              <Clock className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               Custom
-              <ChevronDown size={12} className={`transition ${showTimeFilter ? 'rotate-180' : ''}`} />
+              <ChevronDown className={`w-3 h-3 transition ${showTimeFilter ? 'rotate-180' : ''}`} />
             </button>
           </div>
 
@@ -289,12 +293,12 @@ const SeatManagement = ({ libraryId, userRole, isOwner, allowLayoutEdit = true }
           )}
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 sm:gap-4">
+        <div className="grid grid-cols-5 sm:grid-cols-3 md:grid-cols-5 gap-1.5 sm:gap-4">
           <StatCard label="Total Capacity" value={stats.total} color="bg-gray-100 text-gray-900 dark:bg-white/5 dark:text-white border border-gray-200/70 dark:border-white/10" />
           <StatCard label="Available" value={stats.available} color="bg-green-100 text-green-800 dark:bg-emerald-500/15 dark:text-emerald-300 border border-green-200/60 dark:border-emerald-500/20" />
           <StatCard label="Occupied" value={stats.occupied} color="bg-red-100 text-red-800 dark:bg-red-500/15 dark:text-red-300 border border-red-200/60 dark:border-red-500/20" />
           <StatCard label="Reserved" value={stats.reserved} color="bg-blue-100 text-blue-800 dark:bg-blue-500/15 dark:text-blue-300 border border-blue-200/60 dark:border-blue-500/20" />
-          <StatCard label="Maintenance" value={stats.maintenance} color="bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 border border-amber-200/60 dark:border-amber-500/20 col-span-2 sm:col-span-1" />
+          <StatCard label="Maintenance" value={stats.maintenance} color="bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300 border border-amber-200/60 dark:border-amber-500/20 " />
         </div>
       </div>
 
@@ -418,9 +422,9 @@ const SeatManagement = ({ libraryId, userRole, isOwner, allowLayoutEdit = true }
 // --- HELPER COMPONENTS ---
 
 const StatCard = ({ label, value, color }) => (
-  <div className={`p-4 rounded-xl ${color} flex flex-col items-center justify-center`}>
-    <span className="text-3xl font-bold">{value}</span>
-    <span className="text-xs uppercase tracking-wide opacity-70 text-center">{label}</span>
+  <div className={`px-1.5 py-2.5 sm:p-4 rounded-xl ${color} flex flex-col items-center justify-center min-w-0`}>
+    <span className="text-lg sm:text-3xl font-bold leading-tight">{value}</span>
+    <span className="text-[8px] sm:text-xs uppercase tracking-tighter sm:tracking-wide opacity-75 text-center leading-tight mt-0.5 break-words w-full">{label}</span>
   </div>
 );
 

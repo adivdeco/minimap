@@ -565,52 +565,53 @@ const SeatCanvas = ({ seats, libraryId, onUpdate, isOwner, refreshSeats, isEditM
         : { x: 0, y: 0 };
 
     return (
-        <div className="mt-8 flex flex-col gap-4">
+        <div className="mt-0 sm:mt-8 flex flex-col gap-2.5 sm:gap-4">
 
             {/* --- TOP TOOLBAR --- */}
-            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white p-4 rounded-xl border border-gray-200 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4 bg-white dark:bg-[#0F0F12] px-2.5 py-2 sm:p-4 rounded-xl border border-gray-200 dark:border-white/10 shadow-sm">
 
                 {/* Title & Zoom Controls */}
-                <div className="flex items-center justify-between w-full md:w-auto gap-4">
-                    <h2 className="text-lg font-bold text-gray-700 flex items-center gap-2">
-                        <Armchair className="text-blue-600" size={24} />
+                <div className="flex items-center gap-2 sm:gap-4">
+                    <h2 className="text-base sm:text-lg font-bold text-gray-700 dark:text-gray-200 flex items-center gap-1.5 sm:gap-2 shrink-0">
+                        <Armchair className="text-blue-600 w-5 h-5 sm:w-6 sm:h-6" />
                         <span className="hidden sm:inline">Floor Plan</span>
                     </h2>
 
                     {/* Zoom Tools */}
-                    <div className="flex items-center bg-gray-100 rounded-lg p-1 border border-gray-200">
-                        <button onClick={() => setZoom(z => Math.max(0.5, z - 0.1))} className="p-1.5 hover:bg-white rounded-md text-gray-600 transition" title="Zoom Out">
-                            <ZoomOut size={18} />
+                    <div className="flex items-center bg-gray-100 dark:bg-white/5 rounded-lg p-0.5 sm:p-1 border border-gray-200 dark:border-white/10">
+                        <button type="button" onClick={() => setZoom(z => Math.max(0.5, z - 0.1))} className="p-1 sm:p-1.5 hover:bg-white dark:hover:bg-white/10 rounded-md text-gray-600 dark:text-gray-300 transition" title="Zoom Out">
+                            <ZoomOut className="w-3.5 h-3.5 sm:w-[18px] sm:h-[18px]" />
                         </button>
-                        <span className="text-xs font-mono w-12 text-center select-none">{(zoom * 100).toFixed(0)}%</span>
-                        <button onClick={() => setZoom(z => Math.min(1.5, z + 0.1))} className="p-1.5 hover:bg-white rounded-md text-gray-600 transition" title="Zoom In">
-                            <ZoomIn size={18} />
+                        <span className="text-[11px] sm:text-xs font-mono w-9 sm:w-12 text-center text-gray-700 dark:text-gray-200 select-none">{(zoom * 100).toFixed(0)}%</span>
+                        <button type="button" onClick={() => setZoom(z => Math.min(1.5, z + 0.1))} className="p-1 sm:p-1.5 hover:bg-white dark:hover:bg-white/10 rounded-md text-gray-600 dark:text-gray-300 transition" title="Zoom In">
+                            <ZoomIn className="w-3.5 h-3.5 sm:w-[18px] sm:h-[18px]" />
                         </button>
                     </div>
                 </div>
 
                 {/* Edit Controls (Only for Owner) */}
                 {isOwner && (
-                    <div className="flex flex-wrap items-center gap-2 w-full md:w-auto justify-end">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 ml-auto">
                         {isEditMode ? (
                             <>
                                 {/* Canvas Height Adjuster */}
-                                <div className="flex items-center gap-2 bg-gray-50 px-3 py-2 rounded-lg border border-gray-200">
-                                    <Maximize size={14} className="text-gray-400" />
-                                    <span className="text-xs font-semibold text-gray-500 uppercase">H:</span>
+                                <div className="flex items-center gap-1.5 sm:gap-2 bg-gray-50 dark:bg-white/5 px-2 py-1.5 sm:px-3 sm:py-2 rounded-lg border border-gray-200 dark:border-white/10">
+                                    <Maximize size={13} className="text-gray-400" />
+                                    <span className="text-[11px] sm:text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase">H:</span>
                                     <input
                                         type="number"
                                         min="600"
                                         step="50"
                                         value={canvasHeight}
                                         onChange={(e) => setCanvasHeight(Math.max(600, Number(e.target.value)))}
-                                        className="w-16 text-sm bg-transparent border-none focus:ring-0 p-0 text-gray-700 font-mono"
+                                        className="w-12 sm:w-16 text-xs sm:text-sm bg-transparent border-none focus:ring-0 p-0 text-gray-700 dark:text-gray-200 font-mono"
                                         title="Canvas Height"
                                     />
-                                    <span className="text-xs text-gray-400">px</span>
+                                    <span className="text-[11px] sm:text-xs text-gray-400">px</span>
                                 </div>
 
                                 <button
+                                    type="button"
                                     onClick={() => {
                                         setIsEditMode(false);
                                         setPositions({});
@@ -621,25 +622,27 @@ const SeatCanvas = ({ seats, libraryId, onUpdate, isOwner, refreshSeats, isEditM
                                         setSelectedItem(null);
                                     }}
                                     disabled={saving}
-                                    className="px-4 py-2 text-sm font-medium text-gray-600 bg-white hover:bg-gray-50 rounded-lg border border-gray-300 transition"
+                                    className="px-2.5 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm font-medium text-gray-600 dark:text-gray-200 bg-white dark:bg-white/5 hover:bg-gray-50 dark:hover:bg-white/10 rounded-lg border border-gray-300 dark:border-white/15 transition"
                                 >
                                     Cancel
                                 </button>
                                 <button
+                                    type="button"
                                     onClick={saveLayout}
                                     disabled={saving}
-                                    className="px-4 py-2 text-sm font-medium text-white bg-green-600 hover:bg-green-700 rounded-lg shadow-sm flex items-center gap-2 transition"
+                                    className="px-2.5 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm font-medium text-white bg-green-600 hover:bg-green-700 rounded-lg shadow-sm flex items-center gap-1.5 sm:gap-2 transition"
                                 >
-                                    <Save size={16} />
+                                    <Save size={15} />
                                     {saving ? "Saving..." : "Save Layout"}
                                 </button>
                             </>
                         ) : (
                             <button
+                                type="button"
                                 onClick={() => setIsEditMode(true)}
-                                className="px-4 py-2 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm flex items-center gap-2 transition"
+                                className="px-2.5 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-sm flex items-center gap-1.5 sm:gap-2 transition"
                             >
-                                <Grid3X3 size={16} />
+                                <Grid3X3 size={15} />
                                 Edit Layout
                             </button>
                         )}
