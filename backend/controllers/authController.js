@@ -1,8 +1,10 @@
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const PendingUser = require('../models/PendingUser');
 const bcrypt = require('bcryptjs');
 const validateuser = require('../utils/validators');
 const jwt = require('jsonwebtoken');
+const authMiddleware = require('../middleware/authMiddleware');
 
 const { sendVerificationEmail } = require('../utils/emailService');
 const crypto = require('crypto');
@@ -466,44 +468,221 @@ const allUsers = async (req, res) => {
 // @route   PUT /api/auth/users/:id
 const updateUser = async (req, res) => {
     try {
-        const role = req.user.role;
+        const callerRole = req.user.role;
 
-        if (role !== 'co-admin' && role !== 'admin') {
+        if (callerRole !== 'co-admin' && callerRole !== 'admin') {
             return res.status(403).json({
                 message: "Forbidden: You do not have access to update users"
             });
         }
 
         const { id } = req.params;
-        const updateData = req.body;
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: 'Invalid user ID' });
+        }
+
+        const existingUser = await User.findById(id)
+            .select('role studentDetails libraryOwnerDetails')
+            .lean();
+        if (!existingUser) {
+            return res.status(404).json({ message: 'User not found' });
+        }
+
+        if (callerRole === 'co-admin' && existingUser.role === 'admin') {
+            return res.status(403).json({
+                message: 'Forbidden: Co-admin cannot modify an admin account'
+            });
+        }
+
+        const body = req.body || {};
 
         // Only admin can change roles
-        if (updateData.role && req.user.role !== 'admin') {
+        if (body.role && body.role !== existingUser.role && callerRole !== 'admin') {
             return res.status(403).json({
                 message: 'Forbidden: Only admin can change user roles'
             });
         }
 
-        // Don't allow password update through this route
-        delete updateData.password;
+        const setFields = {};
 
-        // Flatten studentDetails to allow partial updates (preserve idCardImage etc)
-        if (updateData.studentDetails) {
-            const details = updateData.studentDetails;
-            delete updateData.studentDetails;
+        // Allowed top-level scalar fields
+        if (typeof body.name === 'string' && body.name.trim()) {
+            setFields.name = body.name.trim();
+        }
+        if (typeof body.email === 'string' && body.email.trim()) {
+            setFields.email = body.email.trim().toLowerCase();
+        }
+        if (body.phone !== undefined) {
+            setFields.phone = typeof body.phone === 'string' ? body.phone.trim() : body.phone;
+        }
+        if (body.role && callerRole === 'admin') {
+            setFields.role = body.role;
+        }
+        if (typeof body.avatar === 'string') {
+            setFields.avatar = body.avatar;
+        }
+        if (typeof body.emailVerified === 'boolean') {
+            setFields.emailVerified = body.emailVerified;
+        }
+        if (typeof body.isLocked === 'boolean') {
+            setFields.isLocked = body.isLocked;
+        }
+        if (Array.isArray(body.addresses)) {
+            setFields.addresses = body.addresses;
+        }
 
-            // Helper to flatten specifically for this known structure
-            if (details.currentSubscription) {
-                updateData['studentDetails.currentSubscription'] = details.currentSubscription;
+        // Optional password reset by admin / co-admin (ignored when left blank)
+        if (typeof body.password === 'string' && body.password.trim().length > 0) {
+            if (body.password.length < 6) {
+                return res.status(400).json({ message: 'Password must be at least 6 characters' });
             }
-            if (details.assignedSeat) {
-                updateData['studentDetails.assignedSeat'] = details.assignedSeat;
+            setFields.password = await bcrypt.hash(body.password, 10);
+        }
+
+        // Safely flatten libraryOwnerDetails without wiping ownedLibraries or failing when parent is null
+        if (body.libraryOwnerDetails && typeof body.libraryOwnerDetails === 'object') {
+            const ownerDetails = body.libraryOwnerDetails;
+            const ownerUpdates = {};
+            if (ownerDetails.gstNumber !== undefined) {
+                ownerUpdates.gstNumber = ownerDetails.gstNumber;
+            }
+            if (ownerDetails.businessPan !== undefined) {
+                ownerUpdates.businessPan = ownerDetails.businessPan;
+            }
+            if (typeof ownerDetails.isVerified === 'boolean') {
+                ownerUpdates.isVerified = ownerDetails.isVerified;
+            }
+
+            if (Object.keys(ownerUpdates).length > 0) {
+                if (!existingUser.libraryOwnerDetails || typeof existingUser.libraryOwnerDetails !== 'object') {
+                    setFields.libraryOwnerDetails = ownerUpdates;
+                } else {
+                    for (const [k, v] of Object.entries(ownerUpdates)) {
+                        setFields[`libraryOwnerDetails.${k}`] = v;
+                    }
+                }
+            }
+        }
+
+        // Safely flatten studentDetails without overwriting omitted fields, casting "" to ObjectId, or hitting PathNotViable on null subdocs
+        if (body.studentDetails && typeof body.studentDetails === 'object') {
+            const details = body.studentDetails;
+            const subUpdates = {};
+            const seatUpdates = {};
+
+            if (details.currentSubscription && typeof details.currentSubscription === 'object') {
+                const sub = details.currentSubscription;
+
+                if (sub.status) {
+                    subUpdates.status = sub.status;
+                }
+
+                for (const idField of ['planId', 'libraryId', 'subscriptionId']) {
+                    const rawVal = sub[idField];
+                    if (typeof rawVal === 'string') {
+                        const trimmed = rawVal.trim();
+                        if (trimmed !== '') {
+                            if (!mongoose.Types.ObjectId.isValid(trimmed)) {
+                                return res.status(400).json({ message: `Invalid ${idField} format` });
+                            }
+                            subUpdates[idField] = trimmed;
+                        }
+                    } else if (rawVal === null) {
+                        subUpdates[idField] = null;
+                    }
+                }
+
+                for (const dateField of ['startDate', 'expiryDate']) {
+                    const rawDate = sub[dateField];
+                    if (rawDate !== undefined && rawDate !== null && String(rawDate).trim() !== '') {
+                        const parsed = new Date(rawDate);
+                        if (Number.isNaN(parsed.getTime())) {
+                            return res.status(400).json({ message: `Invalid ${dateField}` });
+                        }
+                        subUpdates[dateField] = parsed;
+                    }
+                }
+            }
+
+            if (details.assignedSeat && typeof details.assignedSeat === 'object') {
+                const seat = details.assignedSeat;
+                if (seat.seatNumber !== undefined) {
+                    seatUpdates.seatNumber = typeof seat.seatNumber === 'string'
+                        ? seat.seatNumber.trim()
+                        : seat.seatNumber;
+                }
+                if (typeof seat.seatId === 'string') {
+                    const trimmedSeatId = seat.seatId.trim();
+                    if (trimmedSeatId !== '') {
+                        if (!mongoose.Types.ObjectId.isValid(trimmedSeatId)) {
+                            return res.status(400).json({ message: 'Invalid seatId format' });
+                        }
+                        seatUpdates.seatId = trimmedSeatId;
+                    }
+                } else if (seat.seatId === null) {
+                    seatUpdates.seatId = null;
+                }
+            }
+
+            const hasExistingSubObj =
+                existingUser.studentDetails &&
+                typeof existingUser.studentDetails === 'object' &&
+                existingUser.studentDetails.currentSubscription &&
+                typeof existingUser.studentDetails.currentSubscription === 'object';
+
+            const hasMeaningfulSubData = Object.entries(subUpdates).some(
+                ([k, v]) => k !== 'status' || v !== 'pending'
+            );
+
+            const hasExistingSeatObj =
+                existingUser.studentDetails &&
+                typeof existingUser.studentDetails === 'object' &&
+                existingUser.studentDetails.assignedSeat &&
+                typeof existingUser.studentDetails.assignedSeat === 'object';
+
+            const hasMeaningfulSeatData = Boolean(seatUpdates.seatNumber || seatUpdates.seatId);
+
+            if (!existingUser.studentDetails || typeof existingUser.studentDetails !== 'object') {
+                const newStudentDetails = {};
+                if (Object.keys(subUpdates).length > 0 && hasMeaningfulSubData) {
+                    newStudentDetails.currentSubscription = subUpdates;
+                }
+                if (hasMeaningfulSeatData) {
+                    newStudentDetails.assignedSeat = seatUpdates;
+                }
+                if (Object.keys(newStudentDetails).length > 0) {
+                    setFields.studentDetails = newStudentDetails;
+                }
+            } else {
+                if (Object.keys(subUpdates).length > 0) {
+                    if (!hasExistingSubObj) {
+                        if (hasMeaningfulSubData) {
+                            setFields['studentDetails.currentSubscription'] = subUpdates;
+                        }
+                    } else {
+                        for (const [k, v] of Object.entries(subUpdates)) {
+                            setFields[`studentDetails.currentSubscription.${k}`] = v;
+                        }
+                    }
+                }
+
+                if (Object.keys(seatUpdates).length > 0) {
+                    if (!hasExistingSeatObj) {
+                        if (hasMeaningfulSeatData) {
+                            setFields['studentDetails.assignedSeat'] = seatUpdates;
+                        }
+                    } else {
+                        for (const [k, v] of Object.entries(seatUpdates)) {
+                            setFields[`studentDetails.assignedSeat.${k}`] = v;
+                        }
+                    }
+                }
             }
         }
 
         const user = await User.findByIdAndUpdate(
             id,
-            { $set: updateData },
+            { $set: setFields },
             { new: true, runValidators: true }
         )
             .select('-password')
@@ -513,6 +692,8 @@ const updateUser = async (req, res) => {
         if (!user) {
             return res.status(404).json({ message: 'User not found' });
         }
+
+        authMiddleware.invalidateUserCache(id);
 
         res.status(200).json({
             message: "User updated successfully",

@@ -171,11 +171,25 @@ function AllUsers() {
                 isDefault: true
             };
 
+            const cleanedSub = {};
+            if (data.studentDetails?.currentSubscription) {
+                const sub = data.studentDetails.currentSubscription;
+                if (sub.status) cleanedSub.status = sub.status;
+                if (sub.planId && sub.planId.trim()) cleanedSub.planId = sub.planId.trim();
+                if (sub.startDate) cleanedSub.startDate = sub.startDate;
+                if (sub.expiryDate) cleanedSub.expiryDate = sub.expiryDate;
+            }
+
             const updatePayload = {
                 ...data,
                 addresses: [addressData], // Replace/Update addresses
-                avatar: avatarUrl || data.avatar
+                avatar: avatarUrl || data.avatar,
+                studentDetails: {
+                    ...(data.studentDetails || {}),
+                    currentSubscription: cleanedSub,
+                },
             };
+            delete updatePayload.address;
 
             // Using api/users.js helper
             const response = await axiosClient.updateUser(selectedUser._id, updatePayload);

@@ -7,7 +7,7 @@ import {
     Users, Settings, Activity, ShieldAlert, Cpu, Database, 
     Clock, HardDrive, RefreshCw, Save, Trash2, Edit, AlertTriangle, 
     ArrowUpRight, BarChart2, ShieldCheck, Server, Globe, Search, Plus, X,
-    Lock, Unlock
+    Lock, Unlock, Eye, EyeOff
 } from 'lucide-react';
 
 import * as userApi from "../api/users";
@@ -36,6 +36,7 @@ function AdminDashboard() {
     const [showDeleteModal, setShowDeleteModal] = useState(false);
     const [userToDelete, setUserToDelete] = useState(null);
     const [showUpdateModal, setShowUpdateModal] = useState(false);
+    const [showEditPassword, setShowEditPassword] = useState(false);
     const [showAddModal, setShowAddModal] = useState(false);
     const [newUserData, setNewUserData] = useState({ name: '', email: '', password: '', phone: '', role: 'User' });
     const [creatingUser, setCreatingUser] = useState(false);
@@ -332,12 +333,16 @@ function AdminDashboard() {
 
     const handleUpdateClick = (u) => {
         setSelectedUser(u);
+        setShowEditPassword(false);
         reset();
 
         setValue("name", u.name || "");
         setValue("email", u.email || "");
         setValue("phone", u.phone || "");
         setValue("role", u.role || "User");
+        setValue("password", "");
+        setValue("emailVerified", !!u.emailVerified);
+        setValue("isLocked", !!u.isLocked);
         setValue("avatar", u.avatar || "");
 
         const mainAddress = u.addresses && u.addresses.length > 0 ? u.addresses[0] : {};
@@ -350,17 +355,17 @@ function AdminDashboard() {
         if (u.role === 'library_owner' && u.libraryOwnerDetails) {
             setValue("libraryOwnerDetails.gstNumber", u.libraryOwnerDetails.gstNumber || "");
             setValue("libraryOwnerDetails.businessPan", u.libraryOwnerDetails.businessPan || "");
+            setValue("libraryOwnerDetails.isVerified", !!u.libraryOwnerDetails.isVerified);
         }
 
-        if (u.studentDetails) {
-            const sub = u.studentDetails.currentSubscription || {};
-            const seat = u.studentDetails.assignedSeat || {};
-            setValue("studentDetails.currentSubscription.status", sub.status || "pending");
-            setValue("studentDetails.currentSubscription.planId", sub.planId ? (typeof sub.planId === 'object' ? sub.planId._id : sub.planId) : "");
-            if (sub.startDate) setValue("studentDetails.currentSubscription.startDate", new Date(sub.startDate).toISOString().split('T')[0]);
-            if (sub.expiryDate) setValue("studentDetails.currentSubscription.expiryDate", new Date(sub.expiryDate).toISOString().split('T')[0]);
-            setValue("studentDetails.assignedSeat.seatNumber", seat.seatNumber || "");
-        }
+        const sub = u.studentDetails?.currentSubscription || {};
+        const seat = u.studentDetails?.assignedSeat || {};
+        setValue("studentDetails.currentSubscription.status", sub.status || "pending");
+        setValue("studentDetails.currentSubscription.libraryId", sub.libraryId ? (typeof sub.libraryId === 'object' ? sub.libraryId._id : sub.libraryId) : "");
+        setValue("studentDetails.currentSubscription.planId", sub.planId ? (typeof sub.planId === 'object' ? sub.planId._id : sub.planId) : "");
+        setValue("studentDetails.currentSubscription.startDate", sub.startDate ? new Date(sub.startDate).toISOString().split('T')[0] : "");
+        setValue("studentDetails.currentSubscription.expiryDate", sub.expiryDate ? new Date(sub.expiryDate).toISOString().split('T')[0] : "");
+        setValue("studentDetails.assignedSeat.seatNumber", seat.seatNumber || "");
 
         setShowUpdateModal(true);
     };
@@ -381,11 +386,32 @@ function AdminDashboard() {
                 label: 'home',
                 isDefault: true
             };
+
+            const cleanedSub = {};
+            if (data.studentDetails?.currentSubscription) {
+                const sub = data.studentDetails.currentSubscription;
+                if (sub.status) cleanedSub.status = sub.status;
+                if (sub.libraryId && sub.libraryId.trim()) cleanedSub.libraryId = sub.libraryId.trim();
+                if (sub.planId && sub.planId.trim()) cleanedSub.planId = sub.planId.trim();
+                if (sub.startDate) cleanedSub.startDate = sub.startDate;
+                if (sub.expiryDate) cleanedSub.expiryDate = sub.expiryDate;
+            }
+
             const updatePayload = {
                 ...data,
                 addresses: [addressData],
-                avatar: avatarUrl || data.avatar
+                avatar: avatarUrl || data.avatar,
+                studentDetails: {
+                    ...(data.studentDetails || {}),
+                    currentSubscription: cleanedSub,
+                },
             };
+
+            delete updatePayload.address;
+            if (!updatePayload.password || !updatePayload.password.trim()) {
+                delete updatePayload.password;
+            }
+
             await userApi.updateUser(selectedUser._id, updatePayload);
             toast.success('User updated successfully');
             setShowUpdateModal(false);
@@ -1114,11 +1140,11 @@ function AdminDashboard() {
                             initial={{ scale: 0.95, opacity: 0 }}
                             animate={{ scale: 1, opacity: 1 }}
                             exit={{ scale: 0.95, opacity: 0 }}
-                            className="bg-[#0F0F12] border border-white/10 rounded-2xl shadow-2xl max-w-3xl w-full my-8 p-6"
+                            className="bg-[#0F0F12] border border-white/10 rounded-2xl shadow-2xl max-w-3xl w-full my-8 p-6 max-h-[90vh] overflow-y-auto"
                         >
                             <div className="flex justify-between items-center mb-6">
                                 <h3 className="text-xl font-bold text-white">Update Account Settings</h3>
-                                <button onClick={() => setShowUpdateModal(false)} className="text-gray-500 hover:text-white transition">✕</button>
+                                <button type="button" onClick={() => setShowUpdateModal(false)} className="text-gray-500 hover:text-white transition" aria-label="Close modal">✕</button>
                             </div>
 
                             <form onSubmit={handleSubmit(handleUpdateSubmit)} className="space-y-6">
@@ -1147,6 +1173,31 @@ function AdminDashboard() {
                                             <option value="admin">Admin</option>
                                         </select>
                                     </div>
+                                    <div className="md:col-span-2">
+                                        <label htmlFor="admin-edit-password" className="block text-xs font-semibold text-gray-400 mb-1">
+                                            Reset Password <span className="text-gray-500 font-normal">(Optional — leave blank to keep current)</span>
+                                        </label>
+                                        <div className="relative">
+                                            <input
+                                                id="admin-edit-password"
+                                                type={showEditPassword ? "text" : "password"}
+                                                autoComplete="new-password"
+                                                placeholder="Enter new password (min 6 characters)"
+                                                {...register("password")}
+                                                className="w-full p-2 pr-10 bg-black/40 border border-white/10 rounded-lg text-sm text-white"
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowEditPassword(prev => !prev)}
+                                                aria-pressed={showEditPassword}
+                                                aria-label={showEditPassword ? "Hide password" : "Show password"}
+                                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white p-1"
+                                            >
+                                                {showEditPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                                            </button>
+                                        </div>
+                                        {errors.password && <p className="text-red-500 text-xs mt-1">{errors.password.message}</p>}
+                                    </div>
                                 </div>
 
                                 {/* Address */}
@@ -1168,6 +1219,10 @@ function AdminDashboard() {
                                             <input {...register("libraryOwnerDetails.gstNumber")} placeholder="GST Number" className="p-2 bg-black/40 border border-white/10 rounded-lg text-sm text-white" />
                                             <input {...register("libraryOwnerDetails.businessPan")} placeholder="Business PAN" className="p-2 bg-black/40 border border-white/10 rounded-lg text-sm text-white" />
                                         </div>
+                                        <label className="mt-3 inline-flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+                                            <input type="checkbox" {...register("libraryOwnerDetails.isVerified")} className="rounded accent-purple-600" />
+                                            Verified Library Owner
+                                        </label>
                                     </div>
                                 )}
 
@@ -1189,8 +1244,22 @@ function AdminDashboard() {
                                                 </select>
                                             </div>
                                             <div>
-                                                <label className="block text-[10px] font-semibold text-gray-400 mb-1">Plan ObjectId</label>
-                                                <input {...register("studentDetails.currentSubscription.planId")} placeholder="Plan ID" className="w-full p-2 bg-black/40 border border-white/10 rounded-lg text-sm text-white" />
+                                                <label className="block text-[10px] font-semibold text-gray-400 mb-1">Library ObjectId (Optional)</label>
+                                                <input {...register("studentDetails.currentSubscription.libraryId")} placeholder="Library ID (leave blank if none)" className="w-full p-2 bg-black/40 border border-white/10 rounded-lg text-sm text-white" />
+                                                {errors.studentDetails?.currentSubscription?.libraryId && (
+                                                    <p className="text-red-500 text-xs mt-1">{errors.studentDetails.currentSubscription.libraryId.message}</p>
+                                                )}
+                                            </div>
+                                            <div>
+                                                <label className="block text-[10px] font-semibold text-gray-400 mb-1">Plan ObjectId (Optional)</label>
+                                                <input {...register("studentDetails.currentSubscription.planId")} placeholder="Plan ID (leave blank if none)" className="w-full p-2 bg-black/40 border border-white/10 rounded-lg text-sm text-white" />
+                                                {errors.studentDetails?.currentSubscription?.planId && (
+                                                    <p className="text-red-500 text-xs mt-1">{errors.studentDetails.currentSubscription.planId.message}</p>
+                                                )}
+                                            </div>
+                                            <div>
+                                                <label className="block text-[10px] font-semibold text-gray-400 mb-1">Assigned Seat Code</label>
+                                                <input {...register("studentDetails.assignedSeat.seatNumber")} placeholder="e.g. G-1" className="w-full p-2 bg-black/40 border border-white/10 rounded-lg text-sm text-white" />
                                             </div>
                                             <div>
                                                 <label className="block text-[10px] font-semibold text-gray-400 mb-1">Membership Start Date</label>
@@ -1200,10 +1269,17 @@ function AdminDashboard() {
                                                 <label className="block text-[10px] font-semibold text-gray-400 mb-1">Membership Expiry Date</label>
                                                 <input type="date" {...register("studentDetails.currentSubscription.expiryDate")} className="w-full p-2 bg-black/40 border border-white/10 rounded-lg text-sm text-white" />
                                             </div>
-                                            <div>
-                                                <label className="block text-[10px] font-semibold text-gray-400 mb-1">Assigned Seat Code</label>
-                                                <input {...register("studentDetails.assignedSeat.seatNumber")} placeholder="e.g. G-1" className="w-full p-2 bg-black/40 border border-white/10 rounded-lg text-sm text-white" />
-                                            </div>
+                                        </div>
+
+                                        <div className="flex flex-wrap gap-6 mt-4 pt-3 border-t border-white/5">
+                                            <label className="inline-flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+                                                <input type="checkbox" {...register("emailVerified")} className="rounded accent-emerald-500" />
+                                                Email Verified
+                                            </label>
+                                            <label className="inline-flex items-center gap-2 text-xs text-red-300 cursor-pointer">
+                                                <input type="checkbox" {...register("isLocked")} className="rounded accent-red-500" />
+                                                Account Locked (Suspended)
+                                            </label>
                                         </div>
                                     </div>
                                 )}

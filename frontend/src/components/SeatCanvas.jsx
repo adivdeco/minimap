@@ -24,7 +24,12 @@ import {
     X,
     SlidersHorizontal,
     Sparkles,
-    Check
+    Check,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Magnet
 } from 'lucide-react';
 import { toast } from 'react-toastify';
 import axiosClient from '../api/axiosClient';
@@ -70,13 +75,34 @@ const computeCanvasStatus = (seat, filterStart, filterEnd) => {
     return 'Available';
 };
 
+const CANVAS_WIDTH = 1000;
+const SEAT_SIZE = 48;
+
+const clamp = (val, min, max) => Math.min(Math.max(val, min), Math.max(min, max));
+const snapValue = (val, gridSize) => (gridSize > 1 ? Math.round(val / gridSize) * gridSize : Math.round(val));
+
 // --- SUB-COMPONENT: DRAGGABLE SEAT ---
-const DraggableSeat = ({ seat, position, onDrag, isEditMode, onUpdate, onSelect, isSelected, scale, filterStartTime, filterEndTime }) => {
+const DraggableSeat = ({
+    seat,
+    position,
+    onStopDrag,
+    isEditMode,
+    onUpdate,
+    onSelect,
+    isSelected,
+    scale,
+    gridSize,
+    canvasHeight,
+    filterStartTime,
+    filterEndTime
+}) => {
     const nodeRef = useRef(null);
 
-    // Position priority: Local State -> DB Value -> Default 0
-    const currentX = position?.x ?? seat.x ?? 0;
-    const currentY = position?.y ?? seat.y ?? 0;
+    // Position priority: Local State -> DB Value -> Default 0 (clamped to canvas)
+    const maxX = CANVAS_WIDTH - SEAT_SIZE;
+    const maxY = Math.max(0, canvasHeight - SEAT_SIZE);
+    const currentX = clamp(position?.x ?? seat.x ?? 0, 0, maxX);
+    const currentY = clamp(position?.y ?? seat.y ?? 0, 0, maxY);
 
     const displayStatus = computeCanvasStatus(seat, filterStartTime, filterEndTime);
     const hasRes = seat.reservations && seat.reservations.length > 0;
@@ -102,35 +128,35 @@ const DraggableSeat = ({ seat, position, onDrag, isEditMode, onUpdate, onSelect,
     return (
         <Draggable
             position={{ x: currentX, y: currentY }}
-            grid={[10, 10]}
+            grid={gridSize > 1 ? [gridSize, gridSize] : undefined}
             scale={scale}
             onStart={() => {
-                if (isEditMode && onSelect) onSelect(seat._id);
+                if (isEditMode && !isSelected && onSelect) onSelect(seat._id);
             }}
-            onStop={(e, data) => onDrag(e, data, seat._id)}
+            onStop={(e, data) => {
+                const nextX = clamp(snapValue(data.x, gridSize), 0, maxX);
+                const nextY = clamp(snapValue(data.y, gridSize), 0, maxY);
+                onStopDrag(e, { ...data, x: nextX, y: nextY }, seat._id);
+            }}
             disabled={!isEditMode}
-            bounds="parent"
+            bounds={{ left: 0, top: 0, right: maxX, bottom: maxY }}
             nodeRef={nodeRef}
         >
             <div
                 ref={nodeRef}
                 className={`
-                    absolute w-12 h-12 rounded-lg border-2 shadow-sm flex flex-col items-center justify-center select-none z-10 touch-none
-                    transition-all duration-150
+                    absolute w-12 h-12 rounded-lg border-2 shadow-sm flex flex-col items-center justify-center select-none touch-none
                     ${getStatusStyles()}
-                    ${isSelected && isEditMode ? 'ring-2 ring-indigo-600 ring-offset-2 ring-offset-white shadow-xl z-30 scale-105' : ''}
-                    ${isEditMode ? 'cursor-grab active:cursor-grabbing hover:shadow-md' : 'cursor-pointer hover:scale-105'}
+                    ${isSelected && isEditMode ? 'ring-2 ring-indigo-600 ring-offset-2 ring-offset-white shadow-xl z-30' : 'z-10'}
+                    ${isEditMode ? 'cursor-grab active:cursor-grabbing hover:shadow-md transition-[box-shadow,background-color,border-color] duration-150' : 'cursor-pointer hover:scale-105 transition-transform duration-200'}
                 `}
                 onClick={(e) => {
                     e.stopPropagation();
                     if (!isEditMode) {
                         onUpdate(seat);
-                    } else if (onSelect) {
+                    } else if (!isSelected && onSelect) {
                         onSelect(seat._id);
                     }
-                }}
-                style={{
-                    transition: isEditMode ? 'box-shadow 0.15s, ring 0.15s, transform 0.15s' : 'transform 0.2s, background-color 0.2s'
                 }}
             >
                 {/* Seat Icon / Number */}
@@ -167,37 +193,45 @@ const DraggableSeat = ({ seat, position, onDrag, isEditMode, onUpdate, onSelect,
 const DraggableFloorElement = ({
     element,
     position,
-    onDrag,
+    onStopDrag,
     isEditMode,
     onSelect,
     isSelected,
     localRotation,
     localSize,
     localLabel,
-    scale
+    scale,
+    gridSize,
+    canvasHeight
 }) => {
     const nodeRef = useRef(null);
-
-    const currentX = position?.x ?? element.x ?? 0;
-    const currentY = position?.y ?? element.y ?? 0;
-    const currentRotation = localRotation !== undefined ? localRotation : (element.rotation || 0);
 
     const config = ELEMENT_CONFIG[element.type];
     const currentWidth = localSize?.width ?? element.width ?? config?.defaultWidth ?? 80;
     const currentHeight = localSize?.height ?? element.height ?? config?.defaultHeight ?? 20;
+    const currentRotation = localRotation !== undefined ? localRotation : (element.rotation || 0);
     const currentLabel = localLabel !== undefined ? localLabel : element.label;
+
+    const maxX = Math.max(0, CANVAS_WIDTH - currentWidth);
+    const maxY = Math.max(0, canvasHeight - currentHeight);
+    const currentX = clamp(position?.x ?? element.x ?? 0, 0, maxX);
+    const currentY = clamp(position?.y ?? element.y ?? 0, 0, maxY);
 
     return (
         <Draggable
             position={{ x: currentX, y: currentY }}
-            grid={[10, 10]}
+            grid={gridSize > 1 ? [gridSize, gridSize] : undefined}
             scale={scale}
             onStart={() => {
-                if (isEditMode && onSelect) onSelect(element._id);
+                if (isEditMode && !isSelected && onSelect) onSelect(element._id);
             }}
-            onStop={(e, data) => onDrag(e, data, element._id)}
+            onStop={(e, data) => {
+                const nextX = clamp(snapValue(data.x, gridSize), 0, maxX);
+                const nextY = clamp(snapValue(data.y, gridSize), 0, maxY);
+                onStopDrag(e, { ...data, x: nextX, y: nextY }, element._id);
+            }}
             disabled={!isEditMode}
-            bounds="parent"
+            bounds={{ left: 0, top: 0, right: maxX, bottom: maxY }}
             nodeRef={nodeRef}
         >
             <div
@@ -205,7 +239,7 @@ const DraggableFloorElement = ({
                 onClick={(e) => {
                     if (isEditMode && onSelect) {
                         e.stopPropagation();
-                        onSelect(element._id);
+                        if (!isSelected) onSelect(element._id);
                     }
                 }}
                 className={`absolute touch-none select-none ${isEditMode ? 'cursor-grab active:cursor-grabbing' : ''}`}
@@ -235,6 +269,7 @@ const SeatCanvas = ({ seats, libraryId, onUpdate, isOwner, refreshSeats, isEditM
     const [positions, setPositions] = useState({});
     const [saving, setSaving] = useState(false);
     const [zoom, setZoom] = useState(1);
+    const [snapGrid, setSnapGrid] = useState(10);
     const containerRef = useRef(null);
 
     // Dynamic Canvas Height
@@ -296,6 +331,35 @@ const SeatCanvas = ({ seats, libraryId, onUpdate, isOwner, refreshSeats, isEditM
         setElementPositions(prev => ({
             ...prev,
             [elementId]: { x: data.x, y: data.y }
+        }));
+    };
+
+    const handleSeatCoordChange = (seatId, axis, rawValue) => {
+        const num = Number(rawValue);
+        if (Number.isNaN(num)) return;
+        const seat = seats.find(s => s._id === seatId);
+        const current = positions[seatId] ?? { x: seat?.x || 0, y: seat?.y || 0 };
+        const maxVal = axis === 'x' ? CANVAS_WIDTH - SEAT_SIZE : Math.max(0, canvasHeight - SEAT_SIZE);
+        setPositions(prev => ({
+            ...prev,
+            [seatId]: {
+                ...current,
+                [axis]: clamp(Math.round(num), 0, maxVal)
+            }
+        }));
+    };
+
+    const handleNudgeSeat = (seatId, dx, dy) => {
+        const seat = seats.find(s => s._id === seatId);
+        const current = positions[seatId] ?? { x: seat?.x || 0, y: seat?.y || 0 };
+        const maxX = CANVAS_WIDTH - SEAT_SIZE;
+        const maxY = Math.max(0, canvasHeight - SEAT_SIZE);
+        setPositions(prev => ({
+            ...prev,
+            [seatId]: {
+                x: clamp(Math.round(current.x + dx), 0, maxX),
+                y: clamp(Math.round(current.y + dy), 0, maxY)
+            }
         }));
     };
 
@@ -594,6 +658,20 @@ const SeatCanvas = ({ seats, libraryId, onUpdate, isOwner, refreshSeats, isEditM
                     <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 ml-auto">
                         {isEditMode ? (
                             <>
+                                {/* Snap Grid Toggle */}
+                                <button
+                                    type="button"
+                                    onClick={() => setSnapGrid(prev => (prev === 10 ? 1 : 10))}
+                                    className={`px-2 py-1.5 sm:px-3 sm:py-2 text-xs font-semibold rounded-lg border flex items-center gap-1 transition ${snapGrid === 10
+                                        ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30'
+                                        : 'bg-gray-50 text-gray-600 border-gray-200 dark:bg-white/5 dark:text-gray-300 dark:border-white/10'
+                                        }`}
+                                    title={snapGrid === 10 ? 'Snapping to 10px grid (click for free 1px)' : 'Free 1px movement (click for 10px snap)'}
+                                >
+                                    <Magnet size={13} />
+                                    <span>{snapGrid === 10 ? 'Snap 10px' : 'Free'}</span>
+                                </button>
+
                                 {/* Canvas Height Adjuster */}
                                 <div className="flex items-center gap-1.5 sm:gap-2 bg-gray-50 dark:bg-white/5 px-2 py-1.5 sm:px-3 sm:py-2 rounded-lg border border-gray-200 dark:border-white/10">
                                     <Maximize size={13} className="text-gray-400" />
@@ -668,7 +746,7 @@ const SeatCanvas = ({ seats, libraryId, onUpdate, isOwner, refreshSeats, isEditM
                         }
                     }}
                     className={`
-                      relative origin-top-left transition-all duration-200 ease-out
+                      relative origin-top-left
                       ${isEditMode ? 'bg-white' : ''}
                     `}
                     style={{
@@ -687,7 +765,7 @@ const SeatCanvas = ({ seats, libraryId, onUpdate, isOwner, refreshSeats, isEditM
                             key={element._id}
                             element={element}
                             position={elementPositions[element._id]}
-                            onDrag={handleElementDrag}
+                            onStopDrag={handleElementDrag}
                             isEditMode={isEditMode}
                             onSelect={(id) => setSelectedItem({ type: 'element', id })}
                             isSelected={selectedItem?.type === 'element' && selectedItem?.id === element._id}
@@ -695,6 +773,8 @@ const SeatCanvas = ({ seats, libraryId, onUpdate, isOwner, refreshSeats, isEditM
                             localSize={elementSizes[element._id]}
                             localLabel={elementLabels[element._id]}
                             scale={zoom}
+                            gridSize={snapGrid}
+                            canvasHeight={canvasHeight}
                         />
                     ))}
 
@@ -704,12 +784,14 @@ const SeatCanvas = ({ seats, libraryId, onUpdate, isOwner, refreshSeats, isEditM
                             key={seat._id}
                             seat={seat}
                             position={positions[seat._id]}
-                            onDrag={handleDrag}
+                            onStopDrag={handleDrag}
                             isEditMode={isEditMode}
                             onUpdate={onUpdate}
                             onSelect={(id) => setSelectedItem({ type: 'seat', id })}
                             isSelected={selectedItem?.type === 'seat' && selectedItem?.id === seat._id}
                             scale={zoom}
+                            gridSize={snapGrid}
+                            canvasHeight={canvasHeight}
                             filterStartTime={filterStartTime}
                             filterEndTime={filterEndTime}
                         />
@@ -903,13 +985,13 @@ const SeatCanvas = ({ seats, libraryId, onUpdate, isOwner, refreshSeats, isEditM
                         </div>
                     ) : selectedItem?.type === 'seat' && selectedSeat ? (
                         /* CASE 2: Seat Selected */
-                        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+                        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
                             <div className="flex items-center gap-3">
-                                <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600">
+                                <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
                                     <Armchair size={20} />
                                 </div>
                                 <div>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
                                         <span className="font-extrabold text-sm text-gray-800">
                                             Seat {selectedSeat.seatNumber}
                                         </span>
@@ -921,18 +1003,81 @@ const SeatCanvas = ({ seats, libraryId, onUpdate, isOwner, refreshSeats, isEditM
                                         </span>
                                     </div>
                                     <span className="text-[11px] text-gray-400 font-mono">
-                                        X: {Math.round(selSeatPos.x)}px, Y: {Math.round(selSeatPos.y)}px • Drag on canvas to reposition
+                                        Drag on canvas or fine-tune X / Y below
                                     </span>
                                 </div>
                             </div>
 
-                            <button
-                                onClick={() => setSelectedItem(null)}
-                                className="px-3 py-1.5 text-xs text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition flex items-center gap-1 border border-gray-200"
-                            >
-                                <X size={14} />
-                                <span>Deselect</span>
-                            </button>
+                            {/* Exact X / Y & Nudge Controls */}
+                            <div className="flex flex-wrap items-center gap-3">
+                                <div className="flex items-center gap-1.5 bg-gray-50 border border-gray-200 rounded-lg px-2 py-1">
+                                    <span className="text-[10px] font-bold text-gray-400 uppercase">X</span>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        max={CANVAS_WIDTH - SEAT_SIZE}
+                                        step={snapGrid}
+                                        value={Math.round(selSeatPos.x)}
+                                        onChange={(e) => handleSeatCoordChange(selectedSeat._id, 'x', e.target.value)}
+                                        className="w-14 text-xs font-mono text-center bg-white border border-gray-200 rounded px-1 py-0.5 text-gray-800 font-bold"
+                                    />
+                                    <span className="text-[10px] font-bold text-gray-400 uppercase ml-1">Y</span>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        max={Math.max(0, canvasHeight - SEAT_SIZE)}
+                                        step={snapGrid}
+                                        value={Math.round(selSeatPos.y)}
+                                        onChange={(e) => handleSeatCoordChange(selectedSeat._id, 'y', e.target.value)}
+                                        className="w-14 text-xs font-mono text-center bg-white border border-gray-200 rounded px-1 py-0.5 text-gray-800 font-bold"
+                                    />
+                                </div>
+
+                                {/* Directional Nudge Pad */}
+                                <div className="flex items-center gap-1 bg-gray-50 border border-gray-200 rounded-lg p-1">
+                                    <button
+                                        type="button"
+                                        onClick={() => handleNudgeSeat(selectedSeat._id, -snapGrid, 0)}
+                                        className="p-1 hover:bg-white rounded text-gray-600 hover:text-indigo-600 transition shadow-sm"
+                                        title={`Move left ${snapGrid}px`}
+                                    >
+                                        <ArrowLeft size={14} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleNudgeSeat(selectedSeat._id, 0, -snapGrid)}
+                                        className="p-1 hover:bg-white rounded text-gray-600 hover:text-indigo-600 transition shadow-sm"
+                                        title={`Move up ${snapGrid}px`}
+                                    >
+                                        <ArrowUp size={14} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleNudgeSeat(selectedSeat._id, 0, snapGrid)}
+                                        className="p-1 hover:bg-white rounded text-gray-600 hover:text-indigo-600 transition shadow-sm"
+                                        title={`Move down ${snapGrid}px`}
+                                    >
+                                        <ArrowDown size={14} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleNudgeSeat(selectedSeat._id, snapGrid, 0)}
+                                        className="p-1 hover:bg-white rounded text-gray-600 hover:text-indigo-600 transition shadow-sm"
+                                        title={`Move right ${snapGrid}px`}
+                                    >
+                                        <ArrowRight size={14} />
+                                    </button>
+                                </div>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setSelectedItem(null)}
+                                    className="px-3 py-1.5 text-xs text-gray-500 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition flex items-center gap-1 border border-gray-200"
+                                >
+                                    <X size={14} />
+                                    <span>Deselect</span>
+                                </button>
+                            </div>
                         </div>
                     ) : (
                         /* CASE 3: Nothing Selected -> Element Palette (Dock) */
