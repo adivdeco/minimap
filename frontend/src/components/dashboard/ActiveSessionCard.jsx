@@ -20,6 +20,10 @@ const ActiveSessionCard = ({
     handleCheckOut,
     setShowScanner
 }) => {
+    const hasActiveSeat = Boolean(
+        activeSeat && (activeSeat.seatId || (activeSeat.seatNumber && String(activeSeat.seatNumber).trim() !== ''))
+    );
+
     return (
         <motion.div variants={itemVariants} className="lg:col-span-2 relative group">
             <div className="absolute inset-0 bg-gradient-to-r from-purple-600 to-indigo-600 rounded-3xl blur opacity-10 dark:opacity-20 group-hover:opacity-20 dark:group-hover:opacity-30 transition-opacity duration-500"></div>
@@ -29,8 +33,8 @@ const ActiveSessionCard = ({
 
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative z-10">
                     <div className="flex items-center gap-6">
-                        <div className={`w-24 h-24 rounded-2xl flex items-center justify-center border-2 shadow-2xl ${activeSeat ? 'bg-gradient-to-br from-green-50 to-green-100 dark:from-green-900/20 dark:to-green-600/10 border-green-500/30' : 'bg-gray-50 dark:bg-white/5 border-gray-200 dark:border-white/10'}`}>
-                            {activeSeat ? (
+                        <div className={`w-24 h-24 rounded-2xl flex items-center justify-center border-2 shadow-2xl ${hasActiveSeat ? 'bg-gradient-to-br from-green-50 to-green-100 dark:from-green-900/20 dark:to-green-600/10 border-green-500/30' : 'bg-gray-50 dark:bg-white/5 border-gray-200 dark:border-white/10'}`}>
+                            {hasActiveSeat ? (
                                 <div className="text-center">
                                     <div className="text-xs text-green-600 dark:text-green-400 uppercase font-bold tracking-wider mb-1">Seat</div>
                                     <div className="text-4xl font-bold text-gray-900 dark:text-white">{activeSeat.seatNumber}</div>
@@ -41,9 +45,9 @@ const ActiveSessionCard = ({
                         </div>
                         <div>
                             <div className="flex items-center gap-2 mb-2">
-                                <div className={`w-2.5 h-2.5 rounded-full ${activeSeat ? 'bg-green-500 shadow-[0_0_10px_rgba(34,197,94,0.5)] animate-pulse' : 'bg-gray-400 dark:bg-gray-600'}`}></div>
+                                <div className={`w-2.5 h-2.5 rounded-full ${hasActiveSeat ? 'bg-green-500 shadow-[0_0_10px_rgba(34,197,94,0.5)] animate-pulse' : 'bg-gray-400 dark:bg-gray-600'}`}></div>
                                 <h2 className="text-2xl font-bold text-gray-900 dark:text-white tracking-tight">
-                                    {activeSeat ? "Session Active" : "No Active Session"}
+                                    {hasActiveSeat ? "Session Active" : "No Active Session"}
                                 </h2>
                             </div>
                             <p className="text-gray-500 dark:text-gray-400 flex items-center gap-2">
@@ -59,7 +63,7 @@ const ActiveSessionCard = ({
 
                     {/* Action Buttons */}
                     <div className="flex flex-col gap-3 w-full md:w-auto">
-                        {activeSeat ? (
+                        {hasActiveSeat ? (
                             <button
                                 onClick={handleCheckOut}
                                 disabled={checkingOut}
@@ -83,7 +87,7 @@ const ActiveSessionCard = ({
                 </div>
 
                 {/* Bottom Info Bar */}
-                {activeSeat && activeSeat.expectedEndTime && (
+                {hasActiveSeat && activeSeat.expectedEndTime && (
                     <div className="mt-8 pt-6 border-t border-white/5 flex flex-wrap items-center gap-8">
                         <div>
                             <p className="text-xs text-gray-500 uppercase font-bold mb-1">Remaining Time</p>

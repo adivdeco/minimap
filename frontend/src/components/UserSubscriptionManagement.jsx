@@ -449,8 +449,21 @@ const UserSubscriptionManagement = ({ libraryId }) => {
     };
 
     const openActivationModal = (user) => {
+        const currentSub = user?.studentDetails?.currentSubscription;
         setSelectedUser(user);
-        setSubscriptionForm({ ...EMPTY_FORM });
+        setSubscriptionForm({
+            ...EMPTY_FORM,
+            accessMode: currentSub?.accessMode || EMPTY_FORM.accessMode,
+            dailyQuotaMinutes: currentSub?.dailyQuotaMinutes ? String(currentSub.dailyQuotaMinutes) : '',
+            shift: currentSub?.shift ? {
+                code:                   currentSub.shift.code || '',
+                name:                   currentSub.shift.name || '',
+                startTime:              currentSub.shift.startTime || '',
+                endTime:                currentSub.shift.endTime || '',
+                earlyEntryGraceMinutes: currentSub.shift.earlyEntryGraceMinutes ?? 10,
+                allowLateEntry:         !!currentSub.shift.allowLateEntry
+            } : { ...EMPTY_SHIFT }
+        });
         setShowModal(true);
     };
 
@@ -872,15 +885,24 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                                                         <button
                                                             type="button"
                                                             onClick={() => openEditAccessModal(user)}
-                                                            disabled={savingAccessId === user._id || deletingId === user._id}
+                                                            disabled={savingAccessId === user._id || deletingId === user._id || activatingId === user._id}
                                                             className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-bold rounded-xl hover:bg-indigo-100 dark:hover:bg-indigo-500/20 border border-indigo-200/80 dark:border-indigo-500/20 disabled:opacity-50 transition-colors shadow-sm"
                                                         >
                                                             <Edit2 size={14} aria-hidden="true" /> Edit Timing
                                                         </button>
                                                         <button
                                                             type="button"
+                                                            onClick={() => openActivationModal(user)}
+                                                            disabled={activatingId === user._id || savingAccessId === user._id || deletingId === user._id}
+                                                            className="inline-flex items-center gap-1.5 px-3 py-2 bg-blue-600 text-white text-xs font-bold rounded-xl hover:bg-blue-700 disabled:opacity-50 transition-colors shadow-sm"
+                                                            title="Replace active or demo plan with a ledger plan"
+                                                        >
+                                                            <Plus size={14} aria-hidden="true" /> {activatingId === user._id ? 'Processing...' : 'Update Plan'}
+                                                        </button>
+                                                        <button
+                                                            type="button"
                                                             onClick={() => handleDeleteSubscription(user._id, subscription.subscriptionId, user.name)}
-                                                            disabled={deletingId === user._id || savingAccessId === user._id}
+                                                            disabled={deletingId === user._id || savingAccessId === user._id || activatingId === user._id}
                                                             title="Cancel Subscription"
                                                             aria-label={`Cancel Subscription for ${user.name}`}
                                                             className="inline-flex items-center justify-center p-2 bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 rounded-xl hover:bg-red-100 dark:hover:bg-red-500/20 disabled:opacity-50 transition-colors shadow-sm"
@@ -910,11 +932,32 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                             className="bg-white dark:bg-[#18181b] rounded-3xl shadow-2xl max-w-lg w-full border border-gray-200 dark:border-white/10 overflow-hidden my-4"
                         >
                             <div className="bg-gray-50 dark:bg-white/5 p-6 border-b border-gray-100 dark:border-white/5 relative">
-                                <button onClick={() => setShowModal(false)} className="absolute top-6 right-6 text-gray-400 hover:text-gray-600 dark:hover:text-white transition-colors">
+                                <button type="button" onClick={() => setShowModal(false)} className="absolute top-6 right-6 text-gray-400 hover:text-gray-600 dark:hover:text-white transition-colors">
                                     <X size={20} />
                                 </button>
-                                <h3 className="text-xl font-bold text-gray-900 dark:text-white">Activate Plan</h3>
-                                <p className="text-sm text-gray-500 mt-1">Assigning subscription to <strong className="text-gray-800 dark:text-gray-200">{selectedUser?.name}</strong></p>
+                                {(() => {
+                                    const activeSub = selectedUser?.studentDetails?.currentSubscription;
+                                    const hasActiveSub = activeSub?.status === 'active' && new Date(activeSub.expiryDate) > new Date();
+                                    return (
+                                        <>
+                                            <h3 className="text-xl font-bold text-gray-900 dark:text-white">
+                                                {hasActiveSub ? 'Update / Replace Plan' : 'Activate Plan'}
+                                            </h3>
+                                            <p className="text-sm text-gray-500 mt-1">
+                                                {hasActiveSub ? 'Updating subscription for ' : 'Assigning subscription to '}
+                                                <strong className="text-gray-800 dark:text-gray-200">{selectedUser?.name}</strong>
+                                            </p>
+                                            {hasActiveSub && (
+                                                <div className="mt-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                                                    <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                                                    <span>
+                                                        Current active plan (<strong>{activeSub.planName || 'Active Plan'}</strong>, expires {new Date(activeSub.expiryDate).toLocaleDateString()}) will be replaced with the new plan &amp; ledger dates.
+                                                    </span>
+                                                </div>
+                                            )}
+                                        </>
+                                    );
+                                })()}
                             </div>
 
                             <form onSubmit={handleActivateSubscription} className="p-6 space-y-5">
@@ -1023,7 +1066,12 @@ const UserSubscriptionManagement = ({ libraryId }) => {
                                         disabled={activatingId === selectedUser?._id}
                                         className="flex-[2] py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-50 transition-colors font-bold text-sm shadow-md"
                                     >
-                                        {activatingId === selectedUser?._id ? 'Processing...' : 'Confirm Activation'}
+                                        {activatingId === selectedUser?._id
+                                            ? 'Processing...'
+                                            : (selectedUser?.studentDetails?.currentSubscription?.status === 'active' &&
+                                               new Date(selectedUser.studentDetails.currentSubscription.expiryDate) > new Date()
+                                                ? 'Update Plan'
+                                                : 'Confirm Activation')}
                                     </button>
                                 </div>
                             </form>

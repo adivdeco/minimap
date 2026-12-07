@@ -671,6 +671,8 @@ const updateUser = async (req, res) => {
                         if (hasMeaningfulSeatData) {
                             setFields['studentDetails.assignedSeat'] = seatUpdates;
                         }
+                    } else if (!hasMeaningfulSeatData && !existingUser.studentDetails?.assignedSeat?.seatId) {
+                        setFields['studentDetails.assignedSeat'] = null;
                     } else {
                         for (const [k, v] of Object.entries(seatUpdates)) {
                             setFields[`studentDetails.assignedSeat.${k}`] = v;

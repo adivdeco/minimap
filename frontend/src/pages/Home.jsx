@@ -9,7 +9,7 @@ import axiosClient from '../api/axiosClient';
 import { toast } from 'react-toastify';
 import { useQuery } from '@tanstack/react-query';
 import {
-    Library, CalendarDays, Sun, Moon, X, ChevronRight, Users, Bell, Heart, Sparkles, Code2, Settings, MapPin
+    Library, CalendarDays, Sun, Moon, X, ChevronRight, Users, Bell, Heart, Sparkles, Code2, Settings, MapPin, QrCode
 } from 'lucide-react';
 import DashboardHeader from '../components/dashboard/DashboardHeader';
 import ActiveSessionCard from '../components/dashboard/ActiveSessionCard';
@@ -56,7 +56,10 @@ const Home = () => {
     const ownerBranchSelectId = useId();
 
     // Data Extraction
-    const activeSeat = user?.studentDetails?.assignedSeat;
+    const rawAssignedSeat = user?.studentDetails?.assignedSeat;
+    const activeSeat = rawAssignedSeat && (rawAssignedSeat.seatId || rawAssignedSeat.seatNumber?.trim())
+        ? rawAssignedSeat
+        : null;
     const subscription = user?.studentDetails?.currentSubscription;
     const userRole = user?.role;
 
@@ -417,6 +420,15 @@ const Home = () => {
                                                     </select>
                                                 </div>
                                             )}
+
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowScanner(true)}
+                                                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-white/10 dark:hover:bg-white/15 text-gray-900 dark:text-white text-sm font-semibold transition-colors border border-gray-200 dark:border-white/10"
+                                            >
+                                                <QrCode size={16} />
+                                                Scan QR
+                                            </button>
 
                                             <button
                                                 type="button"

@@ -742,6 +742,82 @@ exports.checkOut = async (req, res) => {
 // ============================================================
 // 5. OFFLINE SUBSCRIPTION ACTIVATION  (Owner/Admin)
 // ============================================================
+// ── Sync active seat & open attendance timing when a subscription is replaced or edited ───
+async function syncOccupiedSeatTiming(userId, library, subscription, plan, session) {
+    const occupiedSeat = await Seat.findOne({
+        libraryId: library._id,
+        currentOccupant: userId,
+        status: 'Occupied'
+    }).session(session);
+
+    if (!occupiedSeat) return;
+
+    const tz = library.timezone || 'Asia/Kolkata';
+    const now = new Date();
+    let newExpectedEndTime = occupiedSeat.expectedEndTime;
+    let scheduledStart = null;
+    let scheduledEnd = null;
+    let shiftCode = null;
+    let shiftName = null;
+
+    if (subscription.accessMode === 'FIXED_SHIFT' && subscription.shift) {
+        const boundaries = resolveShiftBoundaries(subscription.shift, now, tz);
+        scheduledStart     = boundaries.scheduledStart;
+        scheduledEnd       = boundaries.scheduledEnd;
+        newExpectedEndTime = boundaries.scheduledEnd;
+        shiftCode          = subscription.shift.code;
+        shiftName          = subscription.shift.name;
+    } else {
+        const dailyStats = await getDailyStats(userId, library._id, tz, session);
+        const quotaMinutes = subscription.dailyQuotaMinutes || ((plan?.hoursPerDay || 5) * 60);
+        const occupiedSince = occupiedSeat.occupiedSince ? new Date(occupiedSeat.occupiedSince) : now;
+        const remainingFromCheckIn = Math.max(0, quotaMinutes - dailyStats.minutesUsed);
+        newExpectedEndTime = new Date(occupiedSince.getTime() + remainingFromCheckIn * 60000);
+        scheduledEnd = newExpectedEndTime;
+    }
+
+    await Seat.findByIdAndUpdate(
+        occupiedSeat._id,
+        { $set: { expectedEndTime: newExpectedEndTime } },
+        { session }
+    );
+
+    await User.findByIdAndUpdate(
+        userId,
+        { $set: { 'studentDetails.assignedSeat.expectedEndTime': newExpectedEndTime } },
+        { session }
+    );
+
+    const serviceDate = getServiceDateMidnight(occupiedSeat.occupiedSince || now, tz);
+    await Attendance.findOneAndUpdate(
+        {
+            userId,
+            libraryId: library._id,
+            date: serviceDate,
+            sessions: {
+                $elemMatch: {
+                    seatNumber: occupiedSeat.seatNumber,
+                    checkOutTime: null,
+                    sessionStatus: 'open'
+                }
+            }
+        },
+        {
+            $set: {
+                'sessions.$.accessMode':     subscription.accessMode,
+                'sessions.$.shiftCode':      shiftCode,
+                'sessions.$.shiftName':      shiftName,
+                'sessions.$.scheduledStart': scheduledStart,
+                'sessions.$.scheduledEnd':   scheduledEnd
+            }
+        },
+        { session }
+    );
+}
+
+// ============================================================
+// 5. ACTIVATE OFFLINE SUBSCRIPTION  (Admin/Owner)
+// ============================================================
 exports.activateSubscriptionOffline = async (req, res) => {
     const session = await mongoose.startSession();
     session.startTransaction();
@@ -797,11 +873,19 @@ exports.activateSubscriptionOffline = async (req, res) => {
             throw new AppError('dailyQuotaMinutes must be a positive number.', 400, 'INVALID_QUOTA');
         }
 
-        // Duplicate subscription check
-        const existingActiveSub = await Subscription.findOne({
-            userId, libraryId, status: 'active', expiryDate: { $gt: new Date() }
+        // Supersede any active subscription (e.g. demo/trial or older plan) so owner/admin can update per ledger
+        const existingActiveSubs = await Subscription.find({
+            userId, libraryId, status: 'active'
         }).session(session);
-        if (existingActiveSub) throw new AppError('User already has an active subscription', 400, 'BAD_REQUEST');
+        const replacedExistingSub = existingActiveSubs.length > 0;
+
+        if (replacedExistingSub) {
+            await Subscription.updateMany(
+                { userId, libraryId, status: 'active' },
+                { $set: { status: 'cancelled' } },
+                { session }
+            );
+        }
 
         // Grace period deduction logic (unchanged)
         const graceSub = await Subscription.findOne({
@@ -848,12 +932,16 @@ exports.activateSubscriptionOffline = async (req, res) => {
             allowLateEntry:          shift.allowLateEntry === true
         } : null;
 
+        const parsedPrice = (pricePaid !== undefined && pricePaid !== null && pricePaid !== '' && !Number.isNaN(Number(pricePaid)))
+            ? Number(pricePaid)
+            : (plan.price || 0);
+
         const [newSub] = await Subscription.create([{
             userId,
             libraryId,
             planId:            plan._id,
             planName:          plan.name || plan.title,
-            pricePaid:         pricePaid || plan.price || 0,
+            pricePaid:         parsedPrice,
             startDate:         subStartDate,
             expiryDate,
             status:            'active',
@@ -880,10 +968,15 @@ exports.activateSubscriptionOffline = async (req, res) => {
             { new: true, session }
         );
 
+        await syncOccupiedSeatTiming(userId, library, newSub, plan, session);
+        authMiddleware.invalidateUserCache(userId);
+
         await session.commitTransaction();
         res.status(201).json({
             success: true,
-            msg:     'Subscription activated successfully (Offline Payment)',
+            msg: replacedExistingSub
+                ? 'Subscription updated successfully (replaced previous active plan)'
+                : 'Subscription activated successfully (Offline Payment)',
             subscription: newSub
         });
 
@@ -988,76 +1081,7 @@ exports.updateSubscriptionAccess = async (req, res) => {
 
         await subscription.save({ session });
 
-        // If user is currently checked into a seat at this library, sync active seat & open session timing
-        const occupiedSeat = await Seat.findOne({
-            libraryId: library._id,
-            currentOccupant: subscription.userId,
-            status: 'Occupied'
-        }).session(session);
-
-        if (occupiedSeat) {
-            const tz = library.timezone || 'Asia/Kolkata';
-            const now = new Date();
-            let newExpectedEndTime = occupiedSeat.expectedEndTime;
-            let scheduledStart = null;
-            let scheduledEnd = null;
-            let shiftCode = null;
-            let shiftName = null;
-
-            if (subscription.accessMode === 'FIXED_SHIFT' && subscription.shift) {
-                const boundaries = resolveShiftBoundaries(subscription.shift, now, tz);
-                scheduledStart     = boundaries.scheduledStart;
-                scheduledEnd       = boundaries.scheduledEnd;
-                newExpectedEndTime = boundaries.scheduledEnd;
-                shiftCode          = subscription.shift.code;
-                shiftName          = subscription.shift.name;
-            } else {
-                const dailyStats = await getDailyStats(subscription.userId, library._id, tz, session);
-                const quotaMinutes = subscription.dailyQuotaMinutes || ((plan?.hoursPerDay || 5) * 60);
-                const occupiedSince = occupiedSeat.occupiedSince ? new Date(occupiedSeat.occupiedSince) : now;
-                const remainingFromCheckIn = Math.max(0, quotaMinutes - dailyStats.minutesUsed);
-                newExpectedEndTime = new Date(occupiedSince.getTime() + remainingFromCheckIn * 60000);
-                scheduledEnd = newExpectedEndTime;
-            }
-
-            await Seat.findByIdAndUpdate(
-                occupiedSeat._id,
-                { $set: { expectedEndTime: newExpectedEndTime } },
-                { session }
-            );
-
-            await User.findByIdAndUpdate(
-                subscription.userId,
-                { $set: { 'studentDetails.assignedSeat.expectedEndTime': newExpectedEndTime } },
-                { session }
-            );
-
-            const serviceDate = getServiceDateMidnight(occupiedSeat.occupiedSince || now, tz);
-            await Attendance.findOneAndUpdate(
-                {
-                    userId: subscription.userId,
-                    libraryId: library._id,
-                    date: serviceDate,
-                    sessions: {
-                        $elemMatch: {
-                            seatNumber: occupiedSeat.seatNumber,
-                            checkOutTime: null,
-                            sessionStatus: 'open'
-                        }
-                    }
-                },
-                {
-                    $set: {
-                        'sessions.$.accessMode':     subscription.accessMode,
-                        'sessions.$.shiftCode':      shiftCode,
-                        'sessions.$.shiftName':      shiftName,
-                        'sessions.$.scheduledStart': scheduledStart,
-                        'sessions.$.scheduledEnd':   scheduledEnd
-                    }
-                },
-                { session }
-            );
-        }
+        await syncOccupiedSeatTiming(subscription.userId, library, subscription, plan, session);
 
         authMiddleware.invalidateUserCache(subscription.userId);
 
