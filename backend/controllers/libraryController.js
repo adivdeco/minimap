@@ -1840,7 +1840,8 @@ const getLibraryAttendanceChart = async (req, res) => {
 
 // @desc    Get shift attendance analytics for a specific day
 // @route   GET /api/library/:libraryId/attendance-shifts
-// Uses persisted session.shiftCode / session.shiftName — does NOT infer from check-in hour.
+// Computes time-range entry buckets (6-11 AM, 11-4 PM, 4-9 PM, 9 PM-6 AM) in library timezone
+// for the 4-way radar chart, while preserving detailed shift-code metrics in `shifts`.
 const getLibraryShiftAnalytics = async (req, res) => {
     try {
         const userId = req.user._id;
@@ -1872,12 +1873,8 @@ const getLibraryShiftAnalytics = async (req, res) => {
             date: serviceDate
         }).lean();
 
-        // ── Build shift-keyed metrics ──────────────────────────────────────────
-        // shiftMap: { [shiftKey]: { shiftCode, shiftName, assigned: Set<userId>,
-        //                            attended: Set<userId>, currentlyInside: Set<userId>,
-        //                            pendingCheckout: Set<userId>, totalVisits, studyMinutes } }
+        // ── Build shift-keyed metrics (preserved for detailed consumers) ──────
         const shiftMap = new Map();
-
         const UNASSIGNED_KEY = '__DAILY_QUOTA__';
 
         const getOrCreate = (key, code, name) => {
@@ -1896,6 +1893,20 @@ const getLibraryShiftAnalytics = async (req, res) => {
             return shiftMap.get(key);
         };
 
+        // ── Build 4 time-range entry buckets (in library timezone) ────────────
+        const timeSlots = {
+            MORNING:   { users: new Set(), entries: 0 }, // 6 AM - 11 AM  (Left)
+            AFTERNOON: { users: new Set(), entries: 0 }, // 11 AM - 4 PM  (Top)
+            EVENING:   { users: new Set(), entries: 0 }, // 4 PM - 9 PM   (Right)
+            NIGHT:     { users: new Set(), entries: 0 }  // 9 PM - 6 AM   (Bottom)
+        };
+        const dayAttendedUsers = new Set();
+        const hourFormatter = new Intl.DateTimeFormat('en-US', {
+            timeZone: tz,
+            hour: 'numeric',
+            hour12: false
+        });
+
         attendanceRecords.forEach(record => {
             const userIdStr = record.userId.toString();
             (record.sessions || []).forEach(sess => {
@@ -1909,6 +1920,25 @@ const getLibraryShiftAnalytics = async (req, res) => {
                 if (sess.checkInTime) {
                     bucket.attendedUsers.add(userIdStr);
                     bucket.totalVisits++;
+                    dayAttendedUsers.add(userIdStr);
+
+                    const hourPart = hourFormatter.formatToParts(new Date(sess.checkInTime))
+                        .find(p => p.type === 'hour')?.value;
+                    const checkInHour = Number(hourPart ?? 0) % 24;
+
+                    if (checkInHour >= 6 && checkInHour < 11) {
+                        timeSlots.MORNING.users.add(userIdStr);
+                        timeSlots.MORNING.entries++;
+                    } else if (checkInHour >= 11 && checkInHour < 16) {
+                        timeSlots.AFTERNOON.users.add(userIdStr);
+                        timeSlots.AFTERNOON.entries++;
+                    } else if (checkInHour >= 16 && checkInHour < 21) {
+                        timeSlots.EVENING.users.add(userIdStr);
+                        timeSlots.EVENING.entries++;
+                    } else {
+                        timeSlots.NIGHT.users.add(userIdStr);
+                        timeSlots.NIGHT.entries++;
+                    }
                 }
 
                 if (sess.sessionStatus === 'open') {
@@ -1925,9 +1955,9 @@ const getLibraryShiftAnalytics = async (req, res) => {
             });
         });
 
-        // ── Serialise and compute totals ─────────────────────────────────────
+        // ── Serialise and compute totals ──────────────────────────────────────
         const shifts = [];
-        shiftMap.forEach((v, k) => {
+        shiftMap.forEach((v) => {
             shifts.push({
                 shiftCode:              v.shiftCode,
                 shiftName:              v.shiftName,
@@ -1940,20 +1970,50 @@ const getLibraryShiftAnalytics = async (req, res) => {
             });
         });
 
-        // Legacy chartData format (recharts bar chart) — preserved for backward compat
-        const chartData = shifts.map(s => ({
-            shift:    s.shiftName,
-            visitors: s.uniqueAttendedCount
-        }));
+        // 4-point time-range radar data ordered: Left (6-11) -> Top (11-4) -> Right (4-9) -> Bottom (9-6)
+        const chartData = [
+            {
+                shift: '6–11 AM',
+                label: 'Morning',
+                timeRange: '6:00 AM – 11:00 AM',
+                direction: 'left',
+                visitors: timeSlots.MORNING.users.size,
+                entries: timeSlots.MORNING.entries
+            },
+            {
+                shift: '11–4 PM',
+                label: 'Afternoon',
+                timeRange: '11:00 AM – 4:00 PM',
+                direction: 'top',
+                visitors: timeSlots.AFTERNOON.users.size,
+                entries: timeSlots.AFTERNOON.entries
+            },
+            {
+                shift: '4–9 PM',
+                label: 'Evening',
+                timeRange: '4:00 PM – 9:00 PM',
+                direction: 'right',
+                visitors: timeSlots.EVENING.users.size,
+                entries: timeSlots.EVENING.entries
+            },
+            {
+                shift: '9–6 AM',
+                label: 'Night',
+                timeRange: '9:00 PM – 6:00 AM',
+                direction: 'bottom',
+                visitors: timeSlots.NIGHT.users.size,
+                entries: timeSlots.NIGHT.entries
+            }
+        ];
 
-        const totalVisitors = shifts.reduce((a, s) => a + s.uniqueAttendedCount, 0);
+        const totalVisitors = dayAttendedUsers.size;
 
         res.status(200).json({
             success: true,
             message: 'Shift analytics retrieved successfully',
             date,
-            shifts,     // new detailed metrics
-            chartData,  // preserved for existing chart consumers
+            shifts,
+            chartData,
             totalVisitors
         });
 

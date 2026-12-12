@@ -1,8 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { TrendingUp, ChevronLeft, ChevronRight } from "lucide-react"
-import { PolarAngleAxis, PolarGrid, Radar, RadarChart } from "recharts"
+import { ChevronLeft, ChevronRight } from "lucide-react"
 
 import {
   Card,
@@ -13,33 +12,136 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import {
-  ChartContainer,
-  ChartTooltip,
-  ChartTooltipContent,
-} from "@/components/ui/chart"
+  RadarArea,
+  RadarAxis,
+  RadarChart,
+  RadarGrid,
+  RadarLabels,
+} from "@/components/ui/charts"
 import { getLibraryShiftAnalytics } from "../../api/library"
+import { getSeatHistoryByDate } from "../../api/seat"
 
-const chartConfig = {
-  visitors: {
-    label: "Visitors",
-    color: "hsl(var(--chart-1))",
+// Ordered clockwise starting at 180° (Left -> Top -> Right -> Bottom)
+const SHIFT_METRICS = [
+  {
+    key: "morning",
+    shift: "6–11 AM",
+    label: "6–11 AM",
+    name: "Morning",
+    timeRange: "6:00 AM – 11:00 AM",
+    direction: "left",
+    arrow: "←",
   },
+  {
+    key: "afternoon",
+    shift: "11–4 PM",
+    label: "11–4 PM",
+    name: "Afternoon",
+    timeRange: "11:00 AM – 4:00 PM",
+    direction: "top",
+    arrow: "↑",
+  },
+  {
+    key: "evening",
+    shift: "4–9 PM",
+    label: "4–9 PM",
+    name: "Evening",
+    timeRange: "4:00 PM – 9:00 PM",
+    direction: "right",
+    arrow: "→",
+  },
+  {
+    key: "night",
+    shift: "9–6 AM",
+    label: "9–6 AM",
+    name: "Night",
+    timeRange: "9:00 PM – 6:00 AM",
+    direction: "bottom",
+    arrow: "↓",
+  },
+]
+
+function buildTimeSlotsFromSeatHistory(historyRes) {
+  const tz = historyRes?.overview?.timezone || "Asia/Kolkata"
+  const hourFormatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hour: "numeric",
+    hour12: false,
+  })
+
+  const buckets = {
+    left: { users: new Set(), entries: 0 },
+    top: { users: new Set(), entries: 0 },
+    right: { users: new Set(), entries: 0 },
+    bottom: { users: new Set(), entries: 0 },
+  }
+  const dayUsers = new Set()
+
+  for (const seat of historyRes?.seats || []) {
+    for (const sess of seat?.sessions || []) {
+      if (!sess?.checkInTime) continue
+      const userKey =
+        sess.user?._id ||
+        sess.user?.email ||
+        sess.sessionId ||
+        `${seat.seatNumber}-${sess.checkInTime}`
+
+      dayUsers.add(String(userKey))
+
+      const hourPart = hourFormatter
+        .formatToParts(new Date(sess.checkInTime))
+        .find((p) => p.type === "hour")?.value
+      const checkInHour = Number(hourPart ?? 0) % 24
+
+      let dir = "bottom"
+      if (checkInHour >= 6 && checkInHour < 11) dir = "left"
+      else if (checkInHour >= 11 && checkInHour < 16) dir = "top"
+      else if (checkInHour >= 16 && checkInHour < 21) dir = "right"
+
+      buckets[dir].users.add(String(userKey))
+      buckets[dir].entries += 1
+    }
+  }
+
+  return {
+    chartData: SHIFT_METRICS.map((m) => ({
+      shift: m.shift,
+      label: m.name,
+      timeRange: m.timeRange,
+      direction: m.direction,
+      visitors: buckets[m.direction].users.size,
+      entries: buckets[m.direction].entries,
+    })),
+    totalVisitors:
+      typeof historyRes?.overview?.uniqueVisitors === "number"
+        ? historyRes.overview.uniqueVisitors
+        : dayUsers.size,
+  }
+}
+
+function hasDirectionalTimeSlots(items) {
+  return (
+    Array.isArray(items) &&
+    items.some((d) => ["left", "top", "right", "bottom"].includes(d?.direction))
+  )
 }
 
 export function OwnerShiftChart({ libraryId }) {
   const [chartData, setChartData] = React.useState([])
   const [loading, setLoading] = React.useState(true)
   const [totalVisitors, setTotalVisitors] = React.useState(0)
+  const [hovered, setHovered] = React.useState(null)
+  const [hoveredMetric, setHoveredMetric] = React.useState(null)
 
   // Date state initialized to today
   const [selectedDate, setSelectedDate] = React.useState(new Date())
 
-  const formattedDateForAPI = selectedDate.toLocaleDateString('en-CA')
+  const formattedDateForAPI = selectedDate.toLocaleDateString("en-CA")
   const displayDate = selectedDate.toLocaleDateString("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
-    year: "numeric"
+    year: "numeric",
   })
 
   // Prevent navigating past today
@@ -52,28 +154,74 @@ export function OwnerShiftChart({ libraryId }) {
   }
 
   React.useEffect(() => {
+    if (!libraryId) return
+    let cancelled = false
+
     const fetchData = async () => {
       setLoading(true)
       try {
-        const response = await getLibraryShiftAnalytics(libraryId, formattedDateForAPI)
-        if (response.success) {
-          setChartData(response.chartData || [])
-          setTotalVisitors(response.totalVisitors || 0)
-        }
-      } catch (error) {
+        const response = await getLibraryShiftAnalytics(
+          libraryId,
+          formattedDateForAPI
+        )
+        if (cancelled) return
 
+        if (response?.success && hasDirectionalTimeSlots(response.chartData)) {
+          setChartData(response.chartData)
+          setTotalVisitors(response.totalVisitors || 0)
+          return
+        }
+
+        // Fallback for deployments whose /attendance-shifts still returns shift-code buckets
+        const historyRes = await getSeatHistoryByDate(
+          libraryId,
+          formattedDateForAPI
+        )
+        if (cancelled) return
+
+        if (historyRes?.success) {
+          const derived = buildTimeSlotsFromSeatHistory(historyRes)
+          setChartData(derived.chartData)
+          setTotalVisitors(derived.totalVisitors)
+        } else {
+          setChartData([])
+          setTotalVisitors(response?.totalVisitors || 0)
+        }
+      } catch {
+        if (cancelled) return
+        try {
+          const historyRes = await getSeatHistoryByDate(
+            libraryId,
+            formattedDateForAPI
+          )
+          if (!cancelled && historyRes?.success) {
+            const derived = buildTimeSlotsFromSeatHistory(historyRes)
+            setChartData(derived.chartData)
+            setTotalVisitors(derived.totalVisitors)
+            return
+          }
+        } catch {
+          // ignore fallback error
+        }
+        if (!cancelled) {
+          setChartData([])
+          setTotalVisitors(0)
+        }
       } finally {
-        setLoading(false)
+        if (!cancelled) {
+          setLoading(false)
+        }
       }
     }
 
-    if (libraryId) {
-      fetchData()
+    fetchData()
+    return () => {
+      cancelled = true
     }
   }, [libraryId, formattedDateForAPI])
 
   const handlePrevDay = () => {
-    setSelectedDate(prev => {
+    setSelectedDate((prev) => {
       const newDate = new Date(prev)
       newDate.setDate(newDate.getDate() - 1)
       return newDate
@@ -81,25 +229,77 @@ export function OwnerShiftChart({ libraryId }) {
   }
 
   const handleNextDay = () => {
-    setSelectedDate(prev => {
+    setSelectedDate((prev) => {
       const newDate = new Date(prev)
       newDate.setDate(newDate.getDate() + 1)
       return newDate
     })
   }
 
+  const { radarSeries, slotDetails, peakSlot } = React.useMemo(() => {
+    const values = {}
+    const details = {}
+    let topSlot = null
+
+    for (const metric of SHIFT_METRICS) {
+      const match = chartData.find(
+        (d) => d.direction === metric.direction || d.shift === metric.shift
+      )
+      const visitors = Number(match?.visitors || 0)
+      const entries = Number(match?.entries ?? match?.visitors ?? 0)
+      values[metric.key] = visitors
+      details[metric.key] = { ...metric, visitors, entries }
+
+      if (!topSlot || visitors > topSlot.visitors) {
+        topSlot = details[metric.key]
+      }
+    }
+
+    return {
+      radarSeries: [
+        {
+          label: "Student Entries",
+          values,
+        },
+      ],
+      slotDetails: details,
+      peakSlot: topSlot,
+    }
+  }, [chartData])
+
+  const hoveredLine = React.useMemo(() => {
+    if (hoveredMetric && slotDetails[hoveredMetric]) {
+      const slot = slotDetails[hoveredMetric]
+      return `Highlighting ${slot.name} (${slot.timeRange}) — ${slot.visitors} ${
+        slot.visitors === 1 ? "student" : "students"
+      }`
+    }
+    if (hovered !== null) {
+      if (peakSlot && peakSlot.visitors > 0) {
+        return `Highlighting Student Entries — Peak: ${peakSlot.name} (${peakSlot.shift}, ${peakSlot.visitors})`
+      }
+      return "Highlighting Student Entries"
+    }
+    if (totalVisitors === 0) {
+      return "No student entries recorded for this day"
+    }
+    return "Hover shape or time range to inspect entries"
+  }, [hovered, hoveredMetric, slotDetails, peakSlot, totalVisitors])
+
   if (!libraryId) {
-    return null;
+    return null
   }
 
   return (
-    <Card className="py-0 border-slate-200 dark:border-white/[0.05]  shadow-xl shadow-slate-200/50 dark:shadow-none overflow-hidden group transition-all w-full h-full flex flex-col">
+    <Card className="py-0 border-slate-200 dark:border-white/[0.05] shadow-xl shadow-slate-200/50 dark:shadow-none overflow-hidden group transition-all w-full h-full flex flex-col">
       <CardHeader className="flex flex-col items-stretch border-b border-slate-100 dark:border-white/5 px-4 pt-4 pb-3 sm:px-6 sm:pt-6 sm:pb-4">
         <div className="flex justify-between items-center w-full">
           <div className="text-left">
-            <CardTitle className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">Shifts</CardTitle>
+            <CardTitle className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+              Shifts
+            </CardTitle>
             <CardDescription className="hidden sm:block text-slate-500 dark:text-slate-400">
-              Visitor distribution by daily shifts
+              Student entry distribution by time range
             </CardDescription>
           </div>
 
@@ -112,12 +312,19 @@ export function OwnerShiftChart({ libraryId }) {
               <ChevronLeft className="w-4 h-4 text-slate-600 dark:text-slate-300" />
             </button>
             <span className="text-[11px] sm:text-sm font-medium w-16 sm:w-32 text-center text-slate-700 dark:text-slate-200 uppercase sm:capitalize whitespace-nowrap overflow-hidden text-ellipsis">
-              {selectedDate.toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+              {selectedDate.toLocaleDateString("en-US", {
+                month: "short",
+                day: "numeric",
+              })}
             </span>
             <button
               onClick={handleNextDay}
               disabled={isFutureDate()}
-              className={`p-1 sm:p-1.5 rounded-full transition-colors ${isFutureDate() ? 'opacity-50 cursor-not-allowed' : 'hover:bg-white dark:hover:bg-slate-700'}`}
+              className={`p-1 sm:p-1.5 rounded-full transition-colors ${
+                isFutureDate()
+                  ? "opacity-50 cursor-not-allowed"
+                  : "hover:bg-white dark:hover:bg-slate-700"
+              }`}
               aria-label="Next Day"
             >
               <ChevronRight className="w-4 h-4 text-slate-600 dark:text-slate-300" />
@@ -126,76 +333,47 @@ export function OwnerShiftChart({ libraryId }) {
         </div>
       </CardHeader>
 
-      <CardContent className="flex-1 pb-0 px-2 sm:px-6 bg-slate-50/50 dark:bg-black/20 pt-6">
+      <CardContent className="flex-1 px-3 sm:px-6 py-4 bg-slate-50/50 dark:bg-black/20 flex items-center justify-center">
         {loading ? (
           <div className="h-[250px] w-full flex items-center justify-center">
             <div className="animate-spin w-8 h-8 rounded-full border-2 border-indigo-500 border-t-transparent"></div>
           </div>
         ) : (
-          chartData.length === 0 || totalVisitors === 0 ? (
-            <div className="h-[250px] flex flex-col items-center justify-center text-muted-foreground text-center px-4">
-              <p>No shift data for this day.</p>
-            </div>
-          ) : (
-            <ChartContainer
-              config={chartConfig}
-              className="mx-auto aspect-square max-h-[300px] w-full"
-            >
-              <RadarChart data={chartData} margin={{ top: -50, right: 30, bottom: 20, left: 30 }}>
-                <ChartTooltip
-                  cursor={false}
-                  content={<ChartTooltipContent className="bg-white dark:bg-slate-900 border-slate-200 dark:border-white/10 shadow-lg !text-slate-900 dark:!text-white" />}
-                />
-                <PolarAngleAxis
-                  dataKey="shift"
-                  tick={{ fill: "currentColor", fontSize: 11 }}
-                  className="text-slate-600 dark:text-slate-400"
-                />
-                <PolarGrid stroke="var(--border)" strokeOpacity={0.5} />
-                <defs>
-                  <linearGradient id="glassGlossRadar" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.9} />
-                    <stop offset="50%" stopColor="#8b5cf6" stopOpacity={0.6} />
-                    <stop offset="100%" stopColor="#8b5cf6" stopOpacity={0.2} />
-                  </linearGradient>
-
-                  <filter id="glassTextureRadar" x="-20%" y="-20%" width="140%" height="140%">
-                    <feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="3" result="noise" />
-                    <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0.15 0" in="noise" result="coloredNoise" />
-                    <feComposite operator="in" in="coloredNoise" in2="SourceGraphic" result="texture" />
-                    <feBlend mode="overlay" in="texture" in2="SourceGraphic" result="glassBase" />
-                  </filter>
-                </defs>
-                <Radar
-                  dataKey="visitors"
-                  fill="url(#glassGlossRadar)"
-                  stroke="#8b5cf6"
-                  strokeWidth={2}
-                  filter="url(#glassTextureRadar)"
-                  dot={{
-                    r: 5,
-                    fill: "#8b5cf6",
-                    stroke: "white",
-                    strokeWidth: 2,
-                    fillOpacity: 1,
-                  }}
-                  activeDot={{
-                    r: 7,
-                    strokeWidth: 0
-                  }}
-                  className="drop-shadow-[0_8px_16px_rgba(139,92,246,0.3)] transition-all duration-300"
-                />
-              </RadarChart>
-            </ChartContainer>
-          )
+          <RadarChart
+            ariaLabel="Shift entry radar chart"
+            className="mx-auto w-full max-w-[360px]"
+            data={radarSeries}
+            hoveredIndex={hovered}
+            hoveredMetric={hoveredMetric}
+            levels={4}
+            metrics={SHIFT_METRICS}
+            startAngle={180}
+            onHoverChange={setHovered}
+            onMetricHoverChange={setHoveredMetric}
+          >
+            <RadarGrid showLabels={false} />
+            <RadarAxis />
+            <RadarLabels interactive showValues />
+            <RadarArea color="var(--chart-3)" index={0} showPoints showArrows />
+          </RadarChart>
         )}
       </CardContent>
-      <CardFooter className="flex-col sm:flex-row justify-between items-center gap-2 text-sm border-t border-slate-100 dark:border-white/5 py-3 sm:py-4 px-4 sm:px-6 bg-slate-50/80 dark:bg-black/40">
-        <div className="flex items-center gap-2 leading-none font-bold text-slate-800 dark:text-slate-200 w-full justify-between sm:w-auto sm:justify-start">
-          <span>Total Visitors</span>
-          <span className="text-violet-500 dark:text-violet-400 text-lg">{loading ? "..." : totalVisitors}</span>
+
+      <CardFooter className="flex-col items-start gap-1.5 text-sm border-t border-slate-100 dark:border-white/5 py-3 sm:py-4 px-4 sm:px-6 bg-slate-50/80 dark:bg-black/40">
+        <div className="flex items-center justify-between w-full gap-2">
+          <div className="font-medium leading-snug text-slate-800 dark:text-slate-200 truncate">
+            {hoveredLine}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0 font-bold text-slate-800 dark:text-slate-200">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Total
+            </span>
+            <span className="text-violet-500 dark:text-violet-400 text-base tabular-nums">
+              {loading ? "..." : totalVisitors}
+            </span>
+          </div>
         </div>
-        <div className="hidden sm:flex items-center gap-2 leading-none text-slate-500 dark:text-slate-400 text-xs">
+        <div className="text-slate-500 dark:text-slate-400 text-xs leading-none">
           Distribution for {displayDate}
         </div>
       </CardFooter>
